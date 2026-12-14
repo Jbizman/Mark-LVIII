@@ -104,7 +104,10 @@ def check_all() -> list[str]:
     Run all pending topic checks (once per day per topic).
     Returns a list of [MONITOR_ALERT] strings — empty if nothing new.
     """
-    from actions.web_search import _ddg_news
+    try:
+        from actions.web_search import _ddg_news
+    except ImportError:
+        return []
 
     monitors = _load()
     if not monitors:

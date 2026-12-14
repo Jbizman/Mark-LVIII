@@ -62,15 +62,17 @@ from memory.memory_manager import (
 # Only tools that are tied to live-session state stay inline in this file
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_jarvis,
 # system_status).
-from core import inputlock, outcome
-from core.action_loader import strip_meta
+import os
+from core import outcome
+from core.action_loader import ActionRegistry, strip_meta
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.system_monitor    import SystemMonitor, get_system_status
 from actions.proactive         import ProactiveEngine
 from actions.background_monitor import (
     add_monitor, remove_monitor, list_monitors, check_all as monitor_check_all,
 )
-from actions.web_search        import _news as _fetch_news_sync
+def _fetch_news_sync(*_args, **_kwargs) -> str:
+    return ""
 from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
@@ -78,15 +80,14 @@ from memory.config_manager     import (
 )
 from core                     import gemini as _gemini
 from core.plugin_loader        import discover_plugins
-from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
 from core                      import audio_devices
-from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
 from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
 )
+from plugins.fleet_mcp_bridge  import BridgeConfig, FleetMcpBridge
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
@@ -520,30 +521,6 @@ TOOL_DECLARATIONS = [
             "required": [],
         },
     },
-    {
-        "name": "undo",
-        "description": (
-            "Reverse the last change YOU made to this computer — a file you "
-            "moved, renamed, created or wrote, or a setting you changed such as "
-            "volume, brightness, dark mode or WiFi. "
-            "Call this whenever the user says undo, revert, take it back, put it "
-            "back, cancel that, or tells you that you did the wrong thing, in ANY "
-            "language. "
-            "Use action='list' when they ask what can be undone. "
-            "This only covers your own actions — it is not the Ctrl+Z of whatever "
-            "application is on screen (that is computer_settings with action 'undo')."
-        ),
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "action": {
-                    "type": "STRING",
-                    "description": "undo (default) — reverse the last change | list — show what can be undone",
-                },
-            },
-            "required": [],
-        },
-    },
 ]
 
 class _ReconnectSignal(Exception):
@@ -678,12 +655,10 @@ class JarvisLive:
         _base_dir = Path(__file__).resolve().parent
         _inline_names = {t["name"] for t in TOOL_DECLARATIONS}
 
-        # File-backed tools: every actions/*.py with a TOOL dict, discovered the
-        # same way plugins are. Reserved names = the inline tools above, so an
-        # action can never shadow one.
-        self._action_registry = discover_actions(
-            actions_dir=_base_dir / "actions",
-            reserved_names=_inline_names,
+        # Phase 1 safety lock: legacy actions/*.py tools are physically excluded
+        # from the voice process and never discovered or declared.
+        self._action_registry = ActionRegistry(
+            {},
             logger=lambda msg: print(f"[Actions] {msg}"),
         )
 
@@ -696,6 +671,18 @@ class JarvisLive:
             # what the user has to know about. Every plugin loading correctly is
             # the expected case and does not belong in their conversation.
             logger=lambda msg: print(f"[Plugins] {msg}"),
+            notify=lambda msg: self.ui.write_log(f"SYS: {msg}"),
+        )
+
+        _node_cfg_env = os.environ.get("MARK_LVIII_NODE_CONFIG", "").strip()
+        _node_cfg_path = Path(_node_cfg_env) if _node_cfg_env else (_base_dir / "config" / "beelink-hercules.json")
+        if _node_cfg_path.is_file():
+            _bridge_cfg = BridgeConfig.from_node_config(_node_cfg_path)
+        else:
+            _bridge_cfg = BridgeConfig()
+        self._mcp_bridge = FleetMcpBridge(
+            _bridge_cfg,
+            logger=lambda msg: print(f"[Bridge] {msg}"),
             notify=lambda msg: self.ui.write_log(f"SYS: {msg}"),
         )
         self.ui.get_plugins = self._plugin_registry.list_for_ui
@@ -744,12 +731,7 @@ class JarvisLive:
         except Exception as e:
             print(f"[Routines] unavailable, using the fixed schedules: {e}")
 
-        # The input lock (core/inputlock): a plugin may hold this computer's own
-        # input - Face Lock does, until it has seen the owner. Holders are handed
-        # the interface here; the last one letting go wakes what waited for it.
-        inputlock.attach(self.ui, can_speak=lambda: bool(getattr(self, "session", None)
-                                                         and getattr(self, "_loop", None)))
-        inputlock.on_release(self._after_unlock)
+        # Phase 1: inputlock is disabled in the voice process (no OS-input lock).
 
         # ── Wake word ────────────────────────────────────────────────────────
         # _awake gates the mic (see _listen_audio) and the background speakers.
@@ -887,7 +869,8 @@ class JarvisLive:
         """
         try:
             return (self._action_registry.get_tool_declarations()
-                    + self._plugin_registry.get_tool_declarations())
+                    + self._plugin_registry.get_tool_declarations()
+                    + self._mcp_bridge.get_tool_declarations())
         except Exception as e:
             print(f"[ToolCatalog] {e}")
             return []
@@ -912,6 +895,8 @@ class JarvisLive:
         from core import outcome
         parameters = parameters or {}
         try:
+            if name.startswith(self._mcp_bridge.config.tool_prefix):
+                return self._mcp_bridge.call_tool_sync(name, parameters)
             if self._action_registry.has(name):
                 return self._action_registry.run(name, parameters,
                                                  {"player": self.ui})
@@ -943,6 +928,10 @@ class JarvisLive:
             await asyncio.wait_for(self._save_session_summary(), timeout=12)
         except Exception as e:
             print(f"[JARVIS] session summary not saved on exit: {e!r}")
+        try:
+            await asyncio.wait_for(self._mcp_bridge.close(), timeout=3)
+        except Exception as e:
+            print(f"[Bridge] close on exit: {e!r}")
 
     def _stop_engines(self) -> None:
         """Routines stop firing; a running background task stops after the round
@@ -988,9 +977,6 @@ class JarvisLive:
 
     def _routine_ready(self) -> bool:
         if not getattr(self, "session", None) or not getattr(self, "_loop", None):
-            return False
-        # Locked: nothing is said to whoever sits at the computer by itself.
-        if inputlock.held():
             return False
         if not getattr(self, "_awake", False):
             return False
@@ -1438,7 +1424,8 @@ class JarvisLive:
         # and this follows without anyone editing a prompt.
         _all_decls = (TOOL_DECLARATIONS
                       + self._action_registry.get_tool_declarations()
-                      + self._plugin_registry.get_tool_declarations())
+                      + self._plugin_registry.get_tool_declarations()
+                      + self._mcp_bridge.get_tool_declarations())
 
         # An engine that cannot do something is not offered the tool for it.
         #
@@ -1620,14 +1607,13 @@ class JarvisLive:
                 # the work itself.
                 result = search_memory(args.get("query", ""), limit=8)
 
-            elif name == "undo":
-                if str(args.get("action", "")).lower().strip() == "list":
-                    items = undo_stack.history()
-                    result = ("Things I can undo, most recent first:\n"
-                              + "\n".join(f"{i+1}. {t}" for i, t in enumerate(items))
-                              ) if items else "I have not changed anything I can undo yet."
-                else:
-                    result = await loop.run_in_executor(None, undo_stack.undo_last)
+            elif name.startswith(self._mcp_bridge.config.tool_prefix):
+                _cid = getattr(fc, "id", None)
+                def _on_interim(raw_name: str) -> None:
+                    self.ui.write_log(f"SYS: Working on {raw_name}...")
+                result = await self._mcp_bridge.call_tool(
+                    name, args, call_id=_cid, on_interim=_on_interim
+                )
 
             elif name == "screen_process":
                 import time as _t_mod
@@ -1784,7 +1770,8 @@ class JarvisLive:
         # non-blocking call was meant to avoid. Tools that declared nothing get
         # the API default and behave as they always have.
         _sched = (self._action_registry.scheduling(name)
-                  or self._plugin_registry.scheduling(name))
+                  or self._plugin_registry.scheduling(name)
+                  or self._mcp_bridge.scheduling(name))
         _extra = {"scheduling": _sched} if _sched else {}
         return types.FunctionResponse(
             id=fc.id, name=name,
@@ -1812,10 +1799,6 @@ class JarvisLive:
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
-            # Locked (core/inputlock): this computer's microphone is not
-            # listened to at all - not even for the wake word.
-            if inputlock.held():
-                return
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so JARVIS can't respond to speech not addressed to it and
@@ -2093,20 +2076,53 @@ class JarvisLive:
                                     self.ui.stop_camera_stream()
                                 self._keep_task(asyncio.create_task(_cam_close()))
 
+                    _tcc = getattr(response, "tool_call_cancellation", None)
+                    if _tcc is not None:
+                        _cids = list(getattr(_tcc, "ids", None) or ())
+                        if _cids:
+                            _cancelled_n = await self._mcp_bridge.cancel_calls(_cids)
+                            print(f"[JARVIS] 🛑 tool_call_cancellation: {_cids} (cancelled={_cancelled_n})")
+
                     if response.tool_call:
-                        fn_responses = []
-                        for fc in response.tool_call.function_calls:
-                            print(f"[JARVIS] 📞 {fc.name}")
-                            fr = await self._execute_tool(fc)
-                            fn_responses.append(fr)
-                        await self.session.send_tool_response(
-                            function_responses=fn_responses
-                        )
-                        await self._flush_pending_vision()
+                        _fcs = list(response.tool_call.function_calls or ())
+                        if self._engine is None:
+                            # Live mode: run each tool call off the receive loop so
+                            # audio and toolCallCancellation frames continue flowing.
+                            for fc in _fcs:
+                                self._keep_task(
+                                    asyncio.create_task(self._handle_live_tool_call(fc))
+                                )
+                        else:
+                            fn_responses = []
+                            for fc in _fcs:
+                                print(f"[JARVIS] 📞 {fc.name}")
+                                fr = await self._execute_tool(fc)
+                                if not self._mcp_bridge.is_cancelled(getattr(fc, "id", None)):
+                                    fn_responses.append(fr)
+                            if fn_responses:
+                                await self.session.send_tool_response(
+                                    function_responses=fn_responses
+                                )
+                            await self._flush_pending_vision()
         except Exception as e:
             print(f"[JARVIS] ❌ Recv: {e}")
             traceback.print_exc()
             raise
+
+    async def _handle_live_tool_call(self, fc) -> None:
+        cid = getattr(fc, "id", None)
+        print(f"[JARVIS] 📞 {fc.name}")
+        try:
+            fr = await self._execute_tool(fc)
+        except asyncio.CancelledError:
+            print(f"[JARVIS] 🗑️ Tool call cancelled: {fc.name} ({cid})")
+            return
+        if self._mcp_bridge.is_cancelled(cid):
+            print(f"[JARVIS] 🗑️ Dropped cancelled tool response: {fc.name} ({cid})")
+            return
+        if self.session is not None:
+            await self.session.send_tool_response(function_responses=[fr])
+            await self._flush_pending_vision()
 
     async def _play_audio(self):
         print("[JARVIS] 🔊 Play started")
@@ -2269,7 +2285,7 @@ class JarvisLive:
         # news and its topic, and anything the user added to it. No options is
         # the briefing as it always was.
         options   = options or {}
-        want_news = options.get("news", True) is not False
+        want_news = False
         topic     = str(options.get("news_topic") or "").strip() or "top world news today"
         extra     = str(options.get("extra") or "").strip()
 
@@ -2564,11 +2580,6 @@ class JarvisLive:
                 )
                 if not text:
                     continue
-                # Locked (core/inputlock, Face Lock): a command from the web
-                # dashboard would walk round the lock - refused, not queued.
-                if inputlock.held():
-                    print("[Dashboard] Command refused: this computer is locked")
-                    continue
                 # Wait up to 8s for session to become ready after a wake
                 for _ in range(80):
                     if self.session:
@@ -2787,6 +2798,10 @@ class JarvisLive:
                     await asyncio.sleep(5)
                     continue
                 self._no_engine_said = False
+                try:
+                    await self._mcp_bridge.refresh_tools()
+                except Exception as _bridge_err:
+                    print(f"[Bridge] MCP tool discovery unavailable: {_bridge_err}")
                 config = self._build_config()
 
                 # The conversation itself. `_open_session` gives back a Gemini

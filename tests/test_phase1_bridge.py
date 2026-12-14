@@ -1,0 +1,317 @@
+"""
+Phase 1 verification suite for Mark-LVIII Hybrid (Beelink Hercules Pilot).
+
+Tests:
+  - Live MCP discovery from http://127.0.0.1:8797/mcp: 16 SAFE desk__* tools, 0 blocked.
+  - Policy enforcement: desk__window_control and desk__tv_paper_trade return blocked_by_policy.
+  - Async execution: desk__list_monitors succeeds and returns monitor info.
+  - Schema sanitizer: handles anyOf (e.g. brain_save) and strips unsupported keywords.
+  - toolCallCancellation: cancels in-flight task, tracks 256-ID ring, drops late result.
+  - Loopback guard, NON_BLOCKING/WHEN_IDLE metadata, session approval-state stripping,
+    and main.py SessionResumptionConfig / ContextWindowCompressionConfig wiring.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from plugins.fleet_mcp_bridge import (  # noqa: E402
+    BridgeConfig,
+    FleetMcpBridge,
+    sanitize_schema,
+)
+import memory.memory_manager as mm  # noqa: E402
+
+CONFIG_PATH = ROOT / "config" / "beelink-hercules.json"
+
+EXPECTED_SAFE_16 = {
+    "desk__list_monitors",
+    "desk__capture_monitor",
+    "desk__list_windows",
+    "desk__brain_search",
+    "desk__brain_save",
+    "desk__web_lookup",
+    "desk__ask_council",
+    "desk__write_desktop_note",
+    "desk__scratchpad_remember",
+    "desk__scratchpad_recall",
+    "desk__list_mastermind_specs",
+    "desk__read_mastermind_spec",
+    "desk__ask_hercules",
+    "desk__tv_paper_status",
+    "desk__tv_paper_log_result",
+    "desk__tv_trading_lab_save",
+}
+
+BLOCKED_7 = {
+    "desk__window_control",
+    "desk__focus_window",
+    "desk__open_url",
+    "desk__move_self_to_monitor",
+    "desk__dismiss_self",
+    "desk__tv_paper_trade",
+    "desk__approve_and_dispatch_spec",
+}
+
+
+def _make_bridge() -> FleetMcpBridge:
+    cfg = BridgeConfig.from_node_config(CONFIG_PATH)
+    return FleetMcpBridge(cfg)
+
+
+def test_loopback_guard_rejects_remote_hosts():
+    with pytest.raises(ValueError, match="loopback-only"):
+        FleetMcpBridge(BridgeConfig(endpoint="http://100.126.73.77:8797/mcp"))
+    with pytest.raises(ValueError, match="loopback-only"):
+        FleetMcpBridge(BridgeConfig(endpoint="http://example.com/mcp"))
+    # Loopback IPv4 & IPv6 accepted
+    b4 = FleetMcpBridge(BridgeConfig(endpoint="http://127.0.0.1:8797/mcp"))
+    b6 = FleetMcpBridge(BridgeConfig(endpoint="http://[::1]:8797/mcp"))
+    assert b4.config.endpoint.startswith("http://127.0.0.1")
+    assert b6.config.endpoint.startswith("http://[::1]")
+
+
+def test_sanitize_schema_handles_anyof_and_strips_unsupported():
+    raw = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"Unused": {"type": "string"}},
+        "title": "brain_saveArguments",
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "domain": {"title": "Domain", "type": "string", "default": "root"},
+            "title": {"title": "Title", "type": "string", "examples": ["Note"]},
+            "content": {"title": "Content", "type": "string"},
+            "replaces_topic": {
+                "anyOf": [{"type": "string"}, {"type": "null"}],
+                "default": None,
+                "title": "Replaces Topic",
+                "description": "Optional topic replaced",
+            },
+            "tags": {
+                "type": "array",
+                "items": {"type": "string", "title": "Tag", "default": "x"},
+            },
+            "empty_obj": {
+                "type": "object",
+                "additionalProperties": True,
+            },
+        },
+        "required": ["domain", "title", "content", "replaces_topic"],
+        "outputSchema": {"type": "object", "properties": {"result": {"type": "string"}}},
+    }
+    clean = sanitize_schema(raw)
+
+    assert clean["type"] == "OBJECT"
+    assert set(clean["properties"].keys()) == {"domain", "title", "content", "replaces_topic", "tags", "empty_obj"}
+    # anyOf [string, null] collapsed to STRING and removed from required
+    assert clean["properties"]["replaces_topic"]["type"] == "STRING"
+    assert "anyOf" not in clean["properties"]["replaces_topic"]
+    assert "replaces_topic" not in clean["required"]
+    assert clean["required"] == ["domain", "title", "content"]
+    # Array items & empty OBJECT properties preserved
+    assert clean["properties"]["tags"]["type"] == "ARRAY"
+    assert clean["properties"]["tags"]["items"]["type"] == "STRING"
+    assert clean["properties"]["empty_obj"] == {"type": "OBJECT", "properties": {}}
+
+    # Unsupported keywords stripped as schema keys at all depths (note: "title" is a property name!)
+    def _assert_no_bad_keys(node):
+        if not isinstance(node, dict):
+            return
+        for bad in ("$schema", "$ref", "$defs", "definitions", "additionalProperties",
+                    "title", "default", "examples", "const", "not", "allOf", "oneOf", "anyOf", "outputSchema"):
+            assert bad not in node
+        for pschema in (node.get("properties") or {}).values():
+            _assert_no_bad_keys(pschema)
+        if isinstance(node.get("items"), dict):
+            _assert_no_bad_keys(node["items"])
+
+    _assert_no_bad_keys(clean)
+
+
+def test_live_mcp_declarations_and_schema_parity():
+    from google.genai import types
+
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            decls = await bridge.refresh_tools()
+            names = {d["name"] for d in decls}
+            assert len(decls) == 16
+            assert names == EXPECTED_SAFE_16
+            assert not (names & BLOCKED_7)
+
+            # NON_BLOCKING + WHEN_IDLE on slow tools
+            by_name = {d["name"]: d for d in decls}
+            for slow in ("desk__ask_council", "desk__ask_hercules", "desk__capture_monitor", "desk__web_lookup"):
+                assert by_name[slow].get("behavior") == "NON_BLOCKING"
+                assert bridge.scheduling(slow) == "WHEN_IDLE"
+            assert "behavior" not in by_name["desk__list_monitors"]
+            assert bridge.scheduling("desk__list_monitors") is None
+
+            # brain_save live schema check (anyOf collapsed)
+            bs_params = by_name["desk__brain_save"]["parameters"]
+            assert bs_params["type"] == "OBJECT"
+            assert bs_params["properties"]["replaces_topic"]["type"] == "STRING"
+            assert "replaces_topic" not in bs_params.get("required", [])
+            assert "anyOf" not in json.dumps(bs_params)
+
+            # Validate declarations directly against google-genai LiveConnectConfig
+            live_cfg = types.LiveConnectConfig(
+                response_modalities=["AUDIO"],
+                tools=[{"function_declarations": decls}],
+                session_resumption=types.SessionResumptionConfig(),
+                context_window_compression=types.ContextWindowCompressionConfig(
+                    sliding_window=types.SlidingWindow(),
+                ),
+            )
+            assert len(live_cfg.tools[0].function_declarations) == 16
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_blocked_tools_refused_by_policy():
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            res_win = await bridge.call_tool("desk__window_control", {"app": "Notepad"})
+            res_tv = await bridge.call_tool("desk__tv_paper_trade", {"side": "buy", "qty": 1})
+            res_unprefixed = await bridge.call_tool("window_control", {"app": "Notepad"})
+            assert res_win.get("error") == "blocked_by_policy"
+            assert res_tv.get("error") == "blocked_by_policy"
+            assert res_unprefixed.get("error") == "blocked_by_policy"
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_live_list_monitors_succeeds_async():
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            await bridge.refresh_tools()
+            res = await bridge.call_tool("desk__list_monitors", {}, call_id="fc-mon-1")
+            assert "error" not in res, f"Unexpected error: {res}"
+            text = str(res.get("result", ""))
+            assert "DISPLAY" in text or "Primary" in text or "Monitor" in text
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_tool_call_cancellation_drops_late_result():
+    async def _run():
+        bridge = _make_bridge()
+
+        async def _slow_rpc(method, params=None, *, timeout_s, allow_retry=False):
+            await asyncio.sleep(5.0)
+            return {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "late"}]}}
+
+        bridge._rpc = _slow_rpc  # type: ignore[method-assign]
+
+        # Start slow in-flight call
+        call_task = asyncio.create_task(
+            bridge.call_tool("desk__ask_council", {"task": "test"}, call_id="fc-cancel-1")
+        )
+        await asyncio.sleep(0.05)
+        assert "fc-cancel-1" in bridge._inflight
+
+        # Cancel mid-flight via toolCallCancellation
+        cancelled = await bridge.cancel_calls(["fc-cancel-1"])
+        assert cancelled == 1
+        assert bridge.is_cancelled("fc-cancel-1")
+
+        res = await call_task
+        assert res.get("error") == "cancelled"
+
+        # Ring buffer holds up to 256 IDs
+        for i in range(300):
+            await bridge.cancel_calls([f"ring-{i}"])
+        assert len(bridge._cancelled_ring) == 256
+        assert bridge.is_cancelled("ring-299")
+        assert not bridge.is_cancelled("fc-cancel-1")
+
+        # Verify main._handle_live_tool_call drops cancelled response without calling send_tool_response
+        import main as main_mod
+        fake = SimpleNamespace(
+            _mcp_bridge=bridge,
+            session=SimpleNamespace(send_tool_response=AsyncMock()),
+            _flush_pending_vision=AsyncMock(),
+        )
+        fake._execute_tool = AsyncMock(return_value=object())
+        await bridge.cancel_calls(["fc-drop-99"])
+        fc = SimpleNamespace(id="fc-drop-99", name="desk__ask_council", args={"task": "x"})
+        await main_mod.JarvisLive._handle_live_tool_call(fake, fc)
+        fake.session.send_tool_response.assert_not_awaited()
+
+        await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_session_memory_strips_armed_and_approval_state(tmp_path, monkeypatch):
+    mem_file = tmp_path / "long_term.json"
+    monkeypatch.setattr(mm, "MEMORY_PATH", mem_file)
+
+    mm.save_session_summary(
+        "Discussed NQ levels [ARMED: true] approval_token=secret123",
+        language="English",
+        armed=True,
+        approval_token="tok",
+    )
+    data = json.loads(mem_file.read_text(encoding="utf-8"))
+    saved = data["sessions"][-1]
+    assert set(saved.keys()) <= {"date", "summary", "language"}
+    assert "ARMED" not in saved["summary"]
+    assert "approval_token" not in saved["summary"]
+
+    # Inject tainted legacy fields on disk and confirm pop_last_session strips them
+    data["sessions"].append({
+        "date": "2026-12-14",
+        "summary": "Reviewed charts allowActions: true",
+        "armed": True,
+        "armed_state": "SIM",
+        "approvals": ["order_1"],
+        "allowActions": True,
+    })
+    mem_file.write_text(json.dumps(data), encoding="utf-8")
+
+    popped = mm.pop_last_session()
+    assert popped is not None
+    assert set(popped.keys()) <= {"date", "summary", "language"}
+    assert "allowActions" not in popped["summary"]
+    assert "armed" not in popped
+
+
+def test_main_live_resumption_compression_and_cancellation_wired():
+    src = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "SessionResumptionConfig" in src
+    assert "ContextWindowCompressionConfig" in src
+    assert "tool_call_cancellation" in src
+    assert "ActionRegistry(" in src
+    assert "discover_actions" not in src
+
+
+def test_ci_safety_check_exits_zero():
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "ci_safety_check.py")],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"ci_safety_check failed:\n{proc.stdout}\n{proc.stderr}"

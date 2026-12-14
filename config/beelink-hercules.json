@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "node": "beelink-hercules",
+  "platform": "windows",
+  "allowActions": false,
+  "mcp": {
+    "endpoint": "http://127.0.0.1:8797/mcp",
+    "bearer_token_key": "fleet_mcp_token",
+    "tool_prefix": "desk__",
+    "connect_timeout_s": 5.0,
+    "default_call_timeout_s": 15.0,
+    "slow_call_timeouts_s": {
+      "ask_council": 90.0,
+      "ask_hercules": 60.0,
+      "capture_monitor": 20.0,
+      "web_lookup": 25.0
+    },
+    "non_blocking_tools": [
+      "ask_council",
+      "ask_hercules",
+      "capture_monitor",
+      "web_lookup"
+    ],
+    "allowlist": [
+      "list_monitors",
+      "capture_monitor",
+      "list_windows",
+      "brain_search",
+      "brain_save",
+      "web_lookup",
+      "ask_council",
+      "write_desktop_note",
+      "scratchpad_remember",
+      "scratchpad_recall",
+      "list_mastermind_specs",
+      "read_mastermind_spec",
+      "ask_hercules",
+      "tv_paper_status",
+      "tv_paper_log_result",
+      "tv_trading_lab_save"
+    ]
+  }
+}

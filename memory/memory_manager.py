@@ -426,11 +426,32 @@ forget_memory = forget
 # ── Session memory ─────────────────────────────────────────────────────────────
 
 _SESSION_MAX = 3   # safety cap — in practice 0-1 entries after pop
+_SESSION_ALLOWED_KEYS = frozenset({"date", "summary", "language"})
+_SESSION_FORBIDDEN_KEY_FRAGMENTS = ("armed", "approval", "approved", "allowaction", "allow_action", "confirm_token", "confirmation")
+_ARMED_TEXT_RE = re.compile(
+    r"(\[(?:ARMED|APPROVED|APPROVAL)[^\]]*\]|\b(?:armed_state|allowActions|allow_actions|approval_token|confirmation_token|pending_approval)\s*[:=]\s*\S+)",
+    re.IGNORECASE,
+)
 
 
-def save_session_summary(summary: str, language: str = "") -> None:
-    """Append a 1-2 sentence session summary to long_term.json['sessions']."""
-    summary = (summary or "").strip()
+def _strip_session_approval_state(entry: dict) -> dict:
+    """Return a clean session dict with all armed/approval state stripped."""
+    cleaned: dict = {}
+    for k, v in entry.items():
+        kl = str(k).lower()
+        if any(frag in kl for frag in _SESSION_FORBIDDEN_KEY_FRAGMENTS):
+            continue
+        if k not in _SESSION_ALLOWED_KEYS:
+            continue
+        if k == "summary" and isinstance(v, str):
+            v = _ARMED_TEXT_RE.sub("", v).strip()
+        cleaned[k] = v
+    return cleaned
+
+
+def save_session_summary(summary: str, language: str = "", **_ignored) -> None:
+    """Append a 1-2 sentence session summary to long_term.json['sessions'], stripping armed/approval state."""
+    summary = _ARMED_TEXT_RE.sub("", (summary or "")).strip()
     if not summary:
         return
     memory   = load_memory()
@@ -443,6 +464,7 @@ def save_session_summary(summary: str, language: str = "") -> None:
     }
     if language:
         entry["language"] = language
+    entry = _strip_session_approval_state(entry)
     sessions.append(entry)
     memory["sessions"] = sessions[-_SESSION_MAX:]
     with _lock:
@@ -456,7 +478,7 @@ def save_session_summary(summary: str, language: str = "") -> None:
 
 def pop_last_session() -> dict | None:
     """
-    Return AND remove the most recent session entry.
+    Return AND remove the most recent session entry, stripping any armed/approval state.
     Calling this consumes the entry so it is never repeated in future briefings.
     """
     with _lock:
@@ -473,7 +495,10 @@ def pop_last_session() -> dict | None:
                 json.dumps(memory, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
-            return entry
+            if not isinstance(entry, dict):
+                return None
+            cleaned = _strip_session_approval_state(entry)
+            return cleaned if cleaned.get("summary") else None
         except Exception as e:
             print(f"[Memory] ⚠️ pop_last_session error: {e}")
             return None

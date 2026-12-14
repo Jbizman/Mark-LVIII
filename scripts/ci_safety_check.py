@@ -1,0 +1,256 @@
+"""
+CI Safety Gate (P1.4 / G0.1 / G0.2) for Mark-LVIII Phase 1.
+
+Statically AST-checks and runtime-imports the voice entrypoint (``main.py``)
+and ``plugins/fleet_mcp_bridge.py``, failing non-zero if:
+  1. Any forbidden OS-input module/tool (``pyautogui``, ``keyboard``, ``pynput``,
+     ``pywinauto``, ``SendInput``, ``xdotool``, ``wmctrl``, ``wtype``) is
+     installed in the environment, imported, or referenced in ``main.py`` or
+     ``plugins/fleet_mcp_bridge.py``.
+  2. ``main.py`` imports ``core.screenact``, ``core.openpages``,
+     ``core.inputlock``, ``core.cloud``, or ``discover_actions``, or references
+     ``api.ipify.org``.
+  3. Any of the 14 excluded ``actions/*.py`` OS-input files exists on disk.
+  4. Any blocked desk-MCP tool or legacy action tool is declared in
+     ``main.TOOL_DECLARATIONS`` or ``config/beelink-hercules.json``.
+"""
+from __future__ import annotations
+
+import ast
+import importlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+FORBIDDEN_MODULES = (
+    "pyautogui",
+    "keyboard",
+    "pynput",
+    "pywinauto",
+)
+
+FORBIDDEN_IDENTIFIERS = (
+    "pyautogui",
+    "keyboard",
+    "pynput",
+    "pywinauto",
+    "SendInput",
+    "xdotool",
+    "wmctrl",
+    "wtype",
+)
+
+FORBIDDEN_MAIN_CORE_IMPORTS = (
+    "core.screenact",
+    "core.openpages",
+    "core.inputlock",
+    "core.cloud",
+    "discover_actions",
+    "actions.web_search",
+)
+
+EXCLUDED_ACTION_FILES = (
+    "computer_control.py",
+    "computer_settings.py",
+    "desktop.py",
+    "game_updater.py",
+    "open_app.py",
+    "send_message.py",
+    "window_control.py",
+    "browser_control.py",
+    "code_helper.py",
+    "youtube_video.py",
+    "reminder.py",
+    "flight_finder.py",
+    "video_player.py",
+    "web_search.py",
+)
+
+BLOCKED_MCP_TOOLS = frozenset({
+    "window_control",
+    "focus_window",
+    "open_url",
+    "move_self_to_monitor",
+    "dismiss_self",
+    "tv_paper_trade",
+    "approve_and_dispatch_spec",
+})
+
+LEGACY_ACTION_TOOLS = frozenset({
+    "computer_control",
+    "computer_settings",
+    "desktop",
+    "game_updater",
+    "open_app",
+    "send_message",
+    "window_control",
+    "browser_control",
+    "code_helper",
+    "youtube_video",
+    "reminder",
+    "flight_finder",
+    "video_player",
+    "web_search",
+    "file_controller",
+    "dev_agent",
+    "file_processor",
+    "background_tasks",
+    "routines",
+    "weather_report",
+    "undo",
+})
+
+
+def _ast_check_file(path: Path, *, check_main_core: bool = False) -> list[str]:
+    errors: list[str] = []
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    rel = path.relative_to(ROOT)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                mod = alias.name
+                top = mod.split(".")[0]
+                if top in FORBIDDEN_MODULES or any(f in mod for f in FORBIDDEN_IDENTIFIERS):
+                    errors.append(f"{rel}:{node.lineno}: forbidden import '{mod}'")
+                if check_main_core and any(mod == fc or mod.startswith(fc + ".") for fc in FORBIDDEN_MAIN_CORE_IMPORTS):
+                    errors.append(f"{rel}:{node.lineno}: forbidden core/action import '{mod}'")
+
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            top = mod.split(".")[0]
+            imported = [alias.name for alias in node.names]
+            if top in FORBIDDEN_MODULES or any(f in mod for f in FORBIDDEN_IDENTIFIERS):
+                errors.append(f"{rel}:{node.lineno}: forbidden import from '{mod}'")
+            for name in imported:
+                full = f"{mod}.{name}" if mod else name
+                if name in FORBIDDEN_IDENTIFIERS:
+                    errors.append(f"{rel}:{node.lineno}: forbidden imported symbol '{full}'")
+                if check_main_core and (
+                    full in FORBIDDEN_MAIN_CORE_IMPORTS
+                    or mod in FORBIDDEN_MAIN_CORE_IMPORTS
+                    or name == "discover_actions"
+                    or (mod == "core" and name in ("screenact", "openpages", "inputlock", "cloud"))
+                ):
+                    errors.append(f"{rel}:{node.lineno}: forbidden import '{full}'")
+
+        elif isinstance(node, ast.Name):
+            if node.id in FORBIDDEN_IDENTIFIERS:
+                errors.append(f"{rel}:{node.lineno}: forbidden identifier '{node.id}'")
+
+        elif isinstance(node, ast.Attribute):
+            if node.attr in FORBIDDEN_IDENTIFIERS:
+                errors.append(f"{rel}:{node.lineno}: forbidden attribute '{node.attr}'")
+
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value
+            if "api.ipify.org" in val:
+                errors.append(f"{rel}:{node.lineno}: forbidden endpoint 'api.ipify.org'")
+            for ident in FORBIDDEN_IDENTIFIERS:
+                # Avoid false positives on prose comments/docstrings; catch module/binary calls
+                if ident in ("SendInput", "xdotool", "wmctrl", "wtype") and ident in val:
+                    errors.append(f"{rel}:{node.lineno}: forbidden binary/API string '{ident}'")
+
+    return errors
+
+
+def _check_excluded_files() -> list[str]:
+    errors: list[str] = []
+    for fname in EXCLUDED_ACTION_FILES:
+        p = ROOT / "actions" / fname
+        if p.exists():
+            errors.append(f"Excluded OS-input action file still present: {p.relative_to(ROOT)}")
+    return errors
+
+
+def _check_venv_packages() -> list[str]:
+    errors: list[str] = []
+    for pkg in FORBIDDEN_MODULES:
+        if importlib.util.find_spec(pkg) is not None:
+            errors.append(f"Forbidden package '{pkg}' is installed in the active Python environment")
+    return errors
+
+
+def _check_runtime_imports() -> list[str]:
+    errors: list[str] = []
+    import plugins.fleet_mcp_bridge as bridge_mod
+    import main as main_mod
+
+    for forbidden in list(FORBIDDEN_MODULES) + [
+        "core.screenact",
+        "core.openpages",
+        "core.inputlock",
+        "core.cloud",
+    ]:
+        if forbidden in sys.modules:
+            errors.append(f"Forbidden module '{forbidden}' loaded in sys.modules at runtime")
+
+    # Check inline TOOL_DECLARATIONS
+    for decl in getattr(main_mod, "TOOL_DECLARATIONS", []):
+        name = decl.get("name", "") if isinstance(decl, dict) else getattr(decl, "name", "")
+        if name in BLOCKED_MCP_TOOLS or name in LEGACY_ACTION_TOOLS:
+            errors.append(f"Forbidden/legacy tool declared in main.TOOL_DECLARATIONS: '{name}'")
+
+    # Check node config + Bridge allowlist
+    cfg_path = ROOT / "config" / "beelink-hercules.json"
+    if not cfg_path.is_file():
+        errors.append("Missing config/beelink-hercules.json")
+        return errors
+
+    raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    if raw_cfg.get("allowActions") is not False:
+        errors.append("config/beelink-hercules.json must set allowActions=false")
+
+    cfg = bridge_mod.BridgeConfig.from_node_config(cfg_path)
+    overlap_blocked = cfg.allowlist & BLOCKED_MCP_TOOLS
+    if overlap_blocked:
+        errors.append(f"Blocked MCP tools present in allowlist: {sorted(overlap_blocked)}")
+
+    overlap_legacy = cfg.allowlist & LEGACY_ACTION_TOOLS
+    if overlap_legacy:
+        errors.append(f"Legacy action tools present in allowlist: {sorted(overlap_legacy)}")
+
+    bridge = bridge_mod.FleetMcpBridge(cfg)
+    for blocked in sorted(BLOCKED_MCP_TOOLS):
+        prefixed = f"{cfg.tool_prefix}{blocked}"
+        if bridge.is_allowed(prefixed):
+            errors.append(f"Bridge allows blocked tool '{prefixed}'")
+
+    # Check plugin discovery produces zero blocked/action tools
+    from core.plugin_loader import discover_plugins
+    plug_reg = discover_plugins(ROOT / "plugins", set(), logger=lambda _m: None)
+    for decl in plug_reg.get_tool_declarations():
+        pname = decl.get("name", "")
+        if pname in BLOCKED_MCP_TOOLS or pname in LEGACY_ACTION_TOOLS:
+            errors.append(f"Plugin registry declared forbidden tool: '{pname}'")
+
+    return errors
+
+
+def main() -> int:
+    errors: list[str] = []
+    errors.extend(_check_excluded_files())
+    errors.extend(_check_venv_packages())
+    errors.extend(_ast_check_file(ROOT / "main.py", check_main_core=True))
+    errors.extend(_ast_check_file(ROOT / "plugins" / "fleet_mcp_bridge.py", check_main_core=True))
+    errors.extend(_ast_check_file(ROOT / "ui.py", check_main_core=False))
+    errors.extend(_check_runtime_imports())
+
+    if errors:
+        print("[ci_safety_check] FAILED:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    print("[ci_safety_check] PASS: zero forbidden imports, zero excluded OS-input files, zero blocked/action tools declared.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
