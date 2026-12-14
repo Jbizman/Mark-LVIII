@@ -401,12 +401,13 @@ class MainWindow(QMainWindow):
         self._update_metrics()
 
         # Mark 58: the open apps, every 3 s, looked up on a worker thread and
-        # handed back by signal.
+        # handed back by signal (disabled when allowActions is false).
         self._apps_sig.connect(self._show_apps)
         self._apps_busy = False
         self._apps_tmr = QTimer(self)
         self._apps_tmr.timeout.connect(self._poll_apps)
-        if _OS == "Windows":
+        from memory.config_manager import get_allow_actions
+        if _OS == "Windows" and get_allow_actions():
             self._apps_tmr.start(3000)
             QTimer.singleShot(1500, self._poll_apps)
 
@@ -1761,7 +1762,8 @@ class MainWindow(QMainWindow):
 
     # ── Mark 58 Deck: open apps and weather, looked up off the UI thread ──────
     def _poll_apps(self) -> None:
-        if self._apps_busy or not self.isVisible():
+        from memory.config_manager import get_allow_actions
+        if not get_allow_actions() or self._apps_busy or not self.isVisible():
             return
         self._apps_busy = True
 
@@ -1795,6 +1797,9 @@ class MainWindow(QMainWindow):
         self._apps_panel.set_code(f"{len(apps)} OPEN" if apps else "")
 
     def _focus_app(self, name: str) -> None:
+        from memory.config_manager import get_allow_actions
+        if not get_allow_actions():
+            return
         def work():
             try:
                 from actions.window_control import window_control
@@ -3204,12 +3209,18 @@ class MainWindow(QMainWindow):
             self._state_chip.set_state(state)
 
     def _check_config(self) -> bool:
+        from memory.config_manager import get_gemini_key
         d = _read_full_config()
-        if not d.get("os_system"):
+        os_sys = d.get("os_system")
+        if not os_sys:
+            os_sys = {"Windows": "windows", "Darwin": "mac", "Linux": "linux"}.get(
+                platform.system(), "linux"
+            )
+        if not os_sys:
             return False
         providers = d.get("providers") if isinstance(d.get("providers"), dict) else {}
-        # A Gemini key, or a choice to run without one: a local engine needs no key.
-        return bool(d.get("gemini_api_key") or d.get("local_only")
+        # A Gemini key (keyring/secretstore/env), or a choice to run without one.
+        return bool(get_gemini_key() or d.get("local_only")
                     or str(providers.get("mode") or "").lower() == "pipeline")
 
     def _show_setup(self):
@@ -3219,15 +3230,12 @@ class MainWindow(QMainWindow):
         self._overlay = ov
 
     def _on_setup_done(self, key: str, os_name: str):
-        # Merged into the settings, never written over them. This used to replace
-        # the whole file with these two keys, so re-entering a key after an
-        # "API key invalid" error erased every other setting — the wake word, the
-        # local engine, plugin credentials, the assistant's name.
-        from memory.config_manager import update_config
-        fields = {"os_system": os_name, "local_only": not key}
+        # Merged into the settings, never written over them; Gemini key goes to
+        # OS credential store via save_api_keys (zero plaintext in api_keys.json).
+        from memory.config_manager import save_api_keys, update_config
         if key:
-            fields["gemini_api_key"] = key
-        update_config(**fields)
+            save_api_keys(key)
+        update_config(os_system=os_name, local_only=not key)
         try:
             from core import gemini as _gemini
             _gemini.api_key(refresh=True)

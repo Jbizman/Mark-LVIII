@@ -102,12 +102,12 @@ _OS = {"Windows": "windows", "Darwin": "mac"}.get(platform.system(), "linux")
 # find_spec reads metadata — so a machine that never opens the screen agent
 # pays nothing for the ones it does not have.
 # ---------------------------------------------------------------------------
-_HAS_PYWINAUTO = _OS == "windows" and installed("pywinauto")
+_HAS_PYWINAUTO = False
 _HAS_PYOBJC = _OS == "mac" and installed("ApplicationServices")
 _HAS_ATSPI = _OS == "linux" and installed("pyatspi")
 _HAS_MSS = installed("mss")
 _HAS_PIL = installed("PIL")
-_HAS_PYAUTOGUI = installed("pyautogui")
+_HAS_PYAUTOGUI = False
 
 # OCR is the last-resort backend. Two packages are accepted because the ONNX
 # build installs everywhere without a compiler and the full PaddleOCR does not,
@@ -755,31 +755,11 @@ class View:
 # ---------------------------------------------------------------------------
 def _physical_to_logical() -> float:
     """Multiply a physical pixel coordinate by this to get a clickable one."""
-    if not (_HAS_PYAUTOGUI and _HAS_MSS):
-        return 1.0
-    try:
-        import pyautogui
-        with _mss() as sct:
-            mons = sct.monitors
-        primary = mons[1] if len(mons) > 1 else mons[0]
-        logical_w, _ = pyautogui.size()
-        physical_w = float(primary.get("width") or 0)
-        if physical_w > 0:
-            return float(logical_w) / physical_w
-    except Exception:
-        pass
     return 1.0
 
 
 def _logical_screen() -> tuple[int, int, int, int]:
     """The desktop in the coordinate space the mouse is driven in."""
-    if _HAS_PYAUTOGUI:
-        try:
-            import pyautogui
-            w, h = pyautogui.size()
-            return 0, 0, int(w), int(h)
-        except Exception:
-            pass
     if _HAS_MSS:
         try:
             with _mss() as sct:
@@ -985,7 +965,7 @@ def _foreground_linux() -> tuple[str, str, int, Any]:
 # check the clock at every node.
 # ---------------------------------------------------------------------------
 def _scan_windows(hwnd: Any, scale: float, deadline: float) -> list[Element]:
-    from pywinauto.uia_element_info import UIAElementInfo
+    return []
 
     root = UIAElementInfo(hwnd)
     out: list[Element] = []
@@ -1861,7 +1841,7 @@ def _desktop_shell_pids() -> set[int]:
                 try:
                     from Xlib import X
                     root = disp.screen().root
-                    wtype = disp.intern_atom("_NET_WM_WINDOW_TYPE")
+                    win_type_atom = disp.intern_atom("_NET_WM_WINDOW_TYPE")
                     shellish = {disp.intern_atom("_NET_WM_WINDOW_TYPE_DESKTOP"),
                                 disp.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")}
                     clients = root.get_full_property(
@@ -1869,7 +1849,7 @@ def _desktop_shell_pids() -> set[int]:
                     for wid in (clients.value if clients is not None else []):
                         try:
                             window = disp.create_resource_object("window", int(wid))
-                            prop = window.get_full_property(wtype, X.AnyPropertyType)
+                            prop = window.get_full_property(win_type_atom, X.AnyPropertyType)
                             if prop is not None and shellish & set(prop.value):
                                 pid = _x11_pid(disp, window)
                                 if pid:
@@ -2792,17 +2772,6 @@ def focused_editable() -> Optional[bool]:
     """
     ensure_per_monitor_dpi()
     try:
-        if _OS == "windows" and _HAS_PYWINAUTO:
-            from pywinauto.uia_defines import IUIA
-            from pywinauto.uia_element_info import UIAElementInfo
-            info = UIAElementInfo(IUIA().iuia.GetFocusedElement())
-            pid = int(getattr(info, "process_id", 0) or 0)
-            if pid and is_own_pid(pid):
-                return False
-            ctrl = str(getattr(info, "control_type", "") or "").replace(" ", "").lower()
-            if ctrl in ("edit", "combobox"):
-                return True
-            return None if ctrl in ("document", "pane", "custom", "") else False
         if _OS == "mac" and _HAS_PYOBJC:
             import ApplicationServices as AS
             system = AS.AXUIElementCreateSystemWide()
@@ -2942,52 +2911,14 @@ def foreground_pid() -> int:
 
 
 def focused_field_value() -> Optional[str]:
-    """The text the focused field holds now, as the platform reports it, or
-    None. Read only to decide how to type into it - never logged."""
-    try:
-        if _OS == "windows" and _HAS_PYWINAUTO:
-            from pywinauto.uia_defines import IUIA
-            import comtypes.gen.UIAutomationClient as _UIA
-            raw = IUIA().iuia.GetFocusedElement()
-            if raw is None:
-                return None
-            pid = int(raw.CurrentProcessId or 0)
-            if pid and is_own_pid(pid):
-                return None
-            pattern = raw.GetCurrentPattern(_UIA.UIA_ValuePatternId)
-            if not pattern:
-                return None
-            return str(pattern.QueryInterface(_UIA.IUIAutomationValuePattern).CurrentValue or "")
-    except Exception:
-        return None
+    """Disabled in Phase 1 (no UIA inspection)."""
     return None
 
 
 def focused_field_rect() -> Optional[tuple[int, int, int, int]]:
-    """(left, top, width, height) of the place to write that has the keyboard
-    focus now, in mouse units - or None when the focus is not in one, or the
-    platform will not say. Never raises.
-
-    For "type into X" when X already has the keyboard: a rename box opened
-    with F2 holds the old name SELECTED, and clicking into it first drops the
-    selection, so the new name was typed after the old one ("bbudget",
-    measured). A person types straight away; so does the agent when the
-    focused field is where it aims.
-    """
+    """Disabled in Phase 1 (no UIA inspection)."""
     ensure_per_monitor_dpi()
     try:
-        if _OS == "windows" and _HAS_PYWINAUTO:
-            from pywinauto.uia_defines import IUIA
-            raw = IUIA().iuia.GetFocusedElement()
-            from pywinauto.uia_element_info import UIAElementInfo
-            info = UIAElementInfo(raw)
-            pid = int(getattr(info, "process_id", 0) or 0)
-            ctrl = str(getattr(info, "control_type", "") or "").replace(" ", "").lower()
-            if (pid and is_own_pid(pid)) or ctrl not in ("edit", "combobox"):
-                return None
-            r = raw.CurrentBoundingRectangle
-            width, height = int(r.right - r.left), int(r.bottom - r.top)
-            return (int(r.left), int(r.top), width, height) if width > 0 and height > 0 else None
         if _OS == "mac" and _HAS_PYOBJC:
             import ApplicationServices as AS
             system = AS.AXUIElementCreateSystemWide()

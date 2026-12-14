@@ -327,18 +327,19 @@ def _render_prompt(template: str, values: dict) -> str:
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    from memory.config_manager import get_gemini_key
+    return get_gemini_key() or ""
 
 
 def _gemini_usable() -> bool:
     """A Gemini key is stored, and the user has not chosen to run without Gemini."""
     try:
-        from memory.config_manager import load_api_keys
+        from memory.config_manager import get_gemini_key, load_api_keys
+        key = get_gemini_key()
         cfg = load_api_keys()
     except Exception:
         return False
-    return bool(str(cfg.get("gemini_api_key") or "").strip()) and not cfg.get("local_only")
+    return bool(key) and not cfg.get("local_only")
 
 
 def _load_system_prompt() -> str:

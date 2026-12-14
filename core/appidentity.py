@@ -962,83 +962,10 @@ def focus(match: "Match", verify: bool = True) -> bool:
         except Exception:
             return False
 
-    # Linux. There is no single API here — X11 window management is whatever
-    # the user installed — so the two tools nearly every desktop ships are
-    # tried in turn, and neither being present is a normal minimal-desktop
-    # state rather than an error. When both are missing this returns False and
-    # the caller launches the application instead, which on most desktops
-    # raises the existing window anyway.
-    #
-    # `xdotool` first because it can select by PID, which is exactly the
-    # question being asked. `wmctrl` has no PID selector, so it matches on the
-    # window title — looser, and only used when xdotool is absent.
-    try:
-        r = subprocess.run(
-            ["xdotool", "search", "--pid", str(match.pid), "windowactivate"],
-            capture_output=True, timeout=5)
-        if r.returncode == 0:
-            return True
-    except FileNotFoundError:
-        pass
-    except Exception:
-        pass
-
-    for title in (match.titles or [match.label]):
-        if not title:
-            continue
-        try:
-            r = subprocess.run(["wmctrl", "-a", title],
-                               capture_output=True, timeout=5)
-            if r.returncode == 0:
-                return True
-        except FileNotFoundError:
-            return False        # not installed; no point trying other titles
-        except Exception:
-            continue
+    # Window focusing via OS-input tools is disabled in Phase 1.
     return False
 
 
 def raise_hwnd(hwnd: int) -> bool:
-    """Windows: restore and bring forward ONE window, through the foreground
-    lock (see _raise_window). -> was the request accepted; whether the window
-    really came forward is for the caller to read back."""
-    try:
-        import ctypes
-
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        SW_RESTORE = 9
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, SW_RESTORE)
-        if user32.IsIconic(hwnd):
-            # A store app's frame ignores ShowWindow from another process and
-            # stayed minimised while it became "the foreground window"
-            # (2026-10-13). The window menu's own Restore command is honoured.
-            WM_SYSCOMMAND, SC_RESTORE = 0x0112, 0xF120
-            user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0)
-            for _ in range(10):
-                if not user32.IsIconic(hwnd):
-                    break
-                time.sleep(0.05)
-        if user32.SetForegroundWindow(hwnd):
-            return True
-        fore = user32.GetForegroundWindow()
-        if fore:
-            their = user32.GetWindowThreadProcessId(fore, None)
-            ours = kernel32.GetCurrentThreadId()
-            if their != ours and user32.AttachThreadInput(ours, their, True):
-                try:
-                    user32.BringWindowToTop(hwnd)
-                    if user32.SetForegroundWindow(hwnd):
-                        return True
-                finally:
-                    user32.AttachThreadInput(ours, their, False)
-        # A process that has just received input may set the foreground: an
-        # Alt press and release (no character, nothing typed) first.
-        VK_MENU, KEYUP = 0x12, 0x0002
-        user32.keybd_event(VK_MENU, 0, 0, 0)
-        user32.keybd_event(VK_MENU, 0, KEYUP, 0)
-        return bool(user32.SetForegroundWindow(hwnd))
-    except Exception as exc:
-        print(f"[appidentity] focus failed: {exc}")
-        return False
+    """Disabled in Phase 1 (allowActions=false)."""
+    return False

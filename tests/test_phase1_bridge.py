@@ -315,3 +315,60 @@ def test_ci_safety_check_exits_zero():
         text=True,
     )
     assert proc.returncode == 0, f"ci_safety_check failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_gemini_key_uses_keyring_zero_plaintext(tmp_path, monkeypatch):
+    import keyring
+    import memory.config_manager as cm
+    import main as main_mod
+    from core import gemini as gemini_mod, secretstore
+    from dashboard import server as dash_mod
+
+    cfg_file = tmp_path / "api_keys.json"
+    monkeypatch.setattr(cm, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(cm, "CONFIG_FILE", cfg_file)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    vault: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(keyring, "get_password", lambda svc, acct: vault.get((svc, acct)))
+    monkeypatch.setattr(keyring, "set_password", lambda svc, acct, val: vault.__setitem__((svc, acct), val))
+    monkeypatch.setattr(keyring, "delete_password", lambda svc, acct: vault.pop((svc, acct), None))
+
+    secret = "AIzaTestKeyFromKeyring_0123456789"
+    cm.save_api_keys(secret)
+
+    # Zero plaintext in api_keys.json; stored in keyring
+    raw_json = cfg_file.read_text(encoding="utf-8")
+    assert secret not in raw_json
+    assert "gemini_api_key" not in json.loads(raw_json)
+    assert vault[("mark-lviii-fleet", "gemini_api_key")] == secret
+
+    # All read sites route through config_manager.get_gemini_key()
+    assert cm.get_gemini_key() == secret
+    assert main_mod._get_api_key() == secret
+    assert main_mod._gemini_usable() is True
+    assert gemini_mod.api_key(refresh=True) == secret
+    assert dash_mod._get_gemini_key() == secret
+
+    # Fallback (b): secretstore.reveal from api_keys.json when keyring is empty
+    vault.clear()
+    protected = secretstore.protect("fallback-dpapi-secret", "gemini_api_key")
+    cfg_file.write_text(json.dumps({"gemini_api_key": protected}), encoding="utf-8")
+    assert cm.get_gemini_key() == "fallback-dpapi-secret"
+
+    # Fallback (c): GEMINI_API_KEY env var when keyring and file are empty
+    cfg_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_API_KEY", "env-gemini-secret")
+    assert cm.get_gemini_key() == "env-gemini-secret"
+
+
+def test_gui_check_config_and_allow_actions_disabled(tmp_path, monkeypatch):
+    import memory.config_manager as cm
+    assert cm.get_allow_actions() is False
+
+    # Verify _check_config succeeds when key is in keyring even if api_keys.json lacks os_system
+    import gui.window as win_mod
+    monkeypatch.setattr(win_mod, "_read_full_config", lambda: {})
+    monkeypatch.setattr(cm, "get_gemini_key", lambda: "keyring-key-xyz-123456")
+    assert win_mod.MainWindow._check_config(SimpleNamespace()) is True
+

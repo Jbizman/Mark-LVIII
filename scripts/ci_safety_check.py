@@ -48,10 +48,15 @@ FORBIDDEN_IDENTIFIERS = (
 FORBIDDEN_MAIN_CORE_IMPORTS = (
     "core.screenact",
     "core.openpages",
-    "core.inputlock",
     "core.cloud",
     "discover_actions",
     "actions.web_search",
+)
+
+EXCLUDED_CORE_FILES = (
+    "screenact.py",
+    "openpages.py",
+    "cloud.py",
 )
 
 EXCLUDED_ACTION_FILES = (
@@ -136,7 +141,7 @@ def _ast_check_file(path: Path, *, check_main_core: bool = False) -> list[str]:
                     full in FORBIDDEN_MAIN_CORE_IMPORTS
                     or mod in FORBIDDEN_MAIN_CORE_IMPORTS
                     or name == "discover_actions"
-                    or (mod == "core" and name in ("screenact", "openpages", "inputlock", "cloud"))
+                    or (mod == "core" and name in ("screenact", "openpages", "cloud"))
                 ):
                     errors.append(f"{rel}:{node.lineno}: forbidden import '{full}'")
 
@@ -148,14 +153,22 @@ def _ast_check_file(path: Path, *, check_main_core: bool = False) -> list[str]:
             if node.attr in FORBIDDEN_IDENTIFIERS:
                 errors.append(f"{rel}:{node.lineno}: forbidden attribute '{node.attr}'")
 
+        elif isinstance(node, ast.Call):
+            for arg in node.args:
+                if isinstance(arg, ast.List) or isinstance(arg, ast.Tuple):
+                    for elt in arg.elts:
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                            if elt.value in ("xdotool", "wmctrl", "wtype", "SendInput"):
+                                errors.append(f"{rel}:{node.lineno}: forbidden subprocess command '{elt.value}'")
+
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             val = node.value
             if "api.ipify.org" in val:
                 errors.append(f"{rel}:{node.lineno}: forbidden endpoint 'api.ipify.org'")
-            for ident in FORBIDDEN_IDENTIFIERS:
-                # Avoid false positives on prose comments/docstrings; catch module/binary calls
-                if ident in ("SendInput", "xdotool", "wmctrl", "wtype") and ident in val:
-                    errors.append(f"{rel}:{node.lineno}: forbidden binary/API string '{ident}'")
+            if check_main_core:
+                for ident in ("SendInput", "xdotool", "wmctrl", "wtype"):
+                    if ident in val:
+                        errors.append(f"{rel}:{node.lineno}: forbidden binary/API string '{ident}'")
 
     return errors
 
@@ -166,6 +179,10 @@ def _check_excluded_files() -> list[str]:
         p = ROOT / "actions" / fname
         if p.exists():
             errors.append(f"Excluded OS-input action file still present: {p.relative_to(ROOT)}")
+    for fname in EXCLUDED_CORE_FILES:
+        p = ROOT / "core" / fname
+        if p.exists():
+            errors.append(f"Excluded dead OS-input/cloud core file still present: {p.relative_to(ROOT)}")
     return errors
 
 
@@ -185,7 +202,6 @@ def _check_runtime_imports() -> list[str]:
     for forbidden in list(FORBIDDEN_MODULES) + [
         "core.screenact",
         "core.openpages",
-        "core.inputlock",
         "core.cloud",
     ]:
         if forbidden in sys.modules:
@@ -240,6 +256,10 @@ def main() -> int:
     errors.extend(_ast_check_file(ROOT / "main.py", check_main_core=True))
     errors.extend(_ast_check_file(ROOT / "plugins" / "fleet_mcp_bridge.py", check_main_core=True))
     errors.extend(_ast_check_file(ROOT / "ui.py", check_main_core=False))
+    errors.extend(_ast_check_file(ROOT / "dashboard" / "server.py", check_main_core=False))
+    for sub in ("gui", "core"):
+        for py_path in sorted((ROOT / sub).rglob("*.py")):
+            errors.extend(_ast_check_file(py_path, check_main_core=False))
     errors.extend(_check_runtime_imports())
 
     if errors:

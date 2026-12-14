@@ -17,19 +17,22 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$FleetRoot   = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$FleetVenvPy = Join-Path $FleetRoot ".venv\Scripts\pythonw.exe"
+$FleetRoot         = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$FleetRootPrefix   = $FleetRoot.TrimEnd('\') + '\'
+$FleetVenvPy       = Join-Path $FleetRoot ".venv\Scripts\pythonw.exe"
 if (-not (Test-Path $FleetVenvPy)) {
     $FleetVenvPy = Join-Path $FleetRoot ".venv\Scripts\python.exe"
 }
-$FleetMain   = Join-Path $FleetRoot "main.py"
+$FleetMain         = Join-Path $FleetRoot "main.py"
 
-$JarvisDir   = Join-Path $env:LOCALAPPDATA "Jarvis"
-$JarvisExe   = Join-Path $JarvisDir "jarvis.exe"
+$JarvisDir         = Join-Path $env:LOCALAPPDATA "Jarvis"
+$JarvisDirPrefix   = $JarvisDir.TrimEnd('\') + '\'
+$JarvisExe         = Join-Path $JarvisDir "jarvis.exe"
 
 function Get-JarvisVoiceProcesses {
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($JarvisDir, [System.StringComparison]::OrdinalIgnoreCase)
+        $_.ExecutablePath -and
+        $_.ExecutablePath.StartsWith($JarvisDirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
     }
 }
 
@@ -37,8 +40,10 @@ function Get-MarkLviiiProcesses {
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
         $_.Name -match '^python(w)?\.exe$' -and
         $_.CommandLine -and
-        $_.CommandLine -match [regex]::Escape($FleetRoot) -and
-        $_.CommandLine -match 'main\.py'
+        $_.CommandLine -match 'main\.py' -and (
+            ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($FleetRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) -or
+            $_.CommandLine -match [regex]::Escape($FleetRoot)
+        )
     }
 }
 

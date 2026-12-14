@@ -86,15 +86,71 @@ def _read_for_write() -> dict:
         pass
     return {}
 
+_KEYRING_SERVICE = "mark-lviii-fleet"
+_GEMINI_KEY_ACCOUNT = "gemini_api_key"
+
+
+def _read_keyring_gemini_key() -> str | None:
+    try:
+        import keyring
+        val = keyring.get_password(_KEYRING_SERVICE, _GEMINI_KEY_ACCOUNT)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    except Exception:
+        pass
+    return None
+
+
+def _write_keyring_gemini_key(key: str) -> bool:
+    try:
+        import keyring
+        if key:
+            keyring.set_password(_KEYRING_SERVICE, _GEMINI_KEY_ACCOUNT, key)
+        else:
+            try:
+                keyring.delete_password(_KEYRING_SERVICE, _GEMINI_KEY_ACCOUNT)
+            except Exception:
+                pass
+        return True
+    except Exception:
+        return False
+
+
+def get_allow_actions() -> bool:
+    """Return node config allowActions flag (deny-by-default False)."""
+    env_cfg = os.environ.get("MARK_LVIII_NODE_CONFIG", "").strip()
+    candidates = [Path(env_cfg)] if env_cfg else [CONFIG_DIR / "beelink-hercules.json"]
+    for p in candidates:
+        try:
+            if p.is_file():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                return bool(raw.get("allowActions", False))
+        except Exception:
+            pass
+    return False
+
+
 @_locked
 def save_api_keys(gemini_api_key: str) -> None:
     ensure_config_dir()
 
     data = _read_for_write()
+    key = (gemini_api_key or "").strip()
 
-    data["gemini_api_key"] = gemini_api_key.strip()
-    if data["gemini_api_key"]:
-        data.pop("local_only", None)     # a key given is a choice to use Gemini again
+    if key:
+        if _write_keyring_gemini_key(key):
+            # Never store plaintext gemini_api_key in api_keys.json when OS keyring works.
+            data.pop("gemini_api_key", None)
+        else:
+            from core import secretstore
+            if secretstore.available():
+                data["gemini_api_key"] = secretstore.protect(key, _GEMINI_KEY_ACCOUNT)
+            else:
+                raise RuntimeError("No OS credential store or secretstore available for gemini_api_key")
+        data.pop("local_only", None)
+    else:
+        _write_keyring_gemini_key("")
+        data.pop("gemini_api_key", None)
     _write_config(data)
 
 def load_api_keys() -> dict:
@@ -114,7 +170,23 @@ def load_api_keys() -> dict:
     return {}
 
 def get_gemini_key() -> str | None:
-    return load_api_keys().get("gemini_api_key")
+    # (a) OS Credential Manager / libsecret via keyring
+    kr = _read_keyring_gemini_key()
+    if kr:
+        return kr
+    # (b) Protected (dpapi1:/aead1:) or legacy entry in config/api_keys.json
+    raw = load_api_keys().get("gemini_api_key")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            from core import secretstore
+            revealed = secretstore.reveal(raw.strip(), _GEMINI_KEY_ACCOUNT)
+        except Exception:
+            revealed = raw.strip()
+        if isinstance(revealed, str) and revealed.strip():
+            return revealed.strip()
+    # (c) Environment fallback
+    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    return env_key or None
 
 def is_configured() -> bool:
     key = get_gemini_key()
@@ -355,11 +427,11 @@ def save_brief_enabled(enabled: bool) -> None:
 
 @_locked
 def _patch_config(**fields) -> None:
-    """Read-modify-write one or more keys in api_keys.json.
-
-    Every setter in this file open-coded this. Collapsing it here means a new
-    setting is one line, and there is one place where a corrupt config file is
-    handled instead of nine."""
+    if "gemini_api_key" in fields:
+        key_val = fields.pop("gemini_api_key")
+        save_api_keys(str(key_val or ""))
+    if not fields:
+        return
     ensure_config_dir()
     data = _read_for_write()
     data.update(fields)

@@ -27,9 +27,12 @@ _PROJECT_PAGE = "https://github.com/FatihMakes"
 
 
 def user_tz() -> timezone:
-    """The user's time zone, as the cloud body keeps it (core/cloud)."""
-    from core.cloud import user_tz as _tz
-    return _tz()
+    """The user's local time zone."""
+    tz = datetime.now().astimezone().tzinfo
+    if isinstance(tz, timezone):
+        return tz
+    offset = tz.utcoffset(datetime.now()) if tz else timedelta(0)
+    return timezone(offset or timedelta(0))
 
 
 def user_now() -> datetime:
