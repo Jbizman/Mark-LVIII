@@ -207,11 +207,11 @@ def _check_runtime_imports() -> list[str]:
         if forbidden in sys.modules:
             errors.append(f"Forbidden module '{forbidden}' loaded in sys.modules at runtime")
 
-    # Check inline TOOL_DECLARATIONS
-    for decl in getattr(main_mod, "TOOL_DECLARATIONS", []):
+    # Check inline TOOL_DECLARATIONS + UI_TOOL_DECLARATIONS
+    for decl in list(getattr(main_mod, "TOOL_DECLARATIONS", [])) + list(getattr(main_mod, "UI_TOOL_DECLARATIONS", [])):
         name = decl.get("name", "") if isinstance(decl, dict) else getattr(decl, "name", "")
         if name in BLOCKED_MCP_TOOLS or name in LEGACY_ACTION_TOOLS:
-            errors.append(f"Forbidden/legacy tool declared in main.TOOL_DECLARATIONS: '{name}'")
+            errors.append(f"Forbidden/legacy tool declared in main: '{name}'")
 
     # Check node config + Bridge allowlist
     cfg_path = ROOT / "config" / "beelink-hercules.json"
@@ -255,6 +255,8 @@ def main() -> int:
     errors.extend(_check_venv_packages())
     errors.extend(_ast_check_file(ROOT / "main.py", check_main_core=True))
     errors.extend(_ast_check_file(ROOT / "plugins" / "fleet_mcp_bridge.py", check_main_core=True))
+    errors.extend(_ast_check_file(ROOT / "plugins" / "orb.py", check_main_core=True))
+    errors.extend(_ast_check_file(ROOT / "plugins" / "screen_annotate.py", check_main_core=True))
     errors.extend(_ast_check_file(ROOT / "ui.py", check_main_core=False))
     errors.extend(_ast_check_file(ROOT / "dashboard" / "server.py", check_main_core=False))
     for sub in ("gui", "core"):

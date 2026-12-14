@@ -23,14 +23,14 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
-    QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
+    QFontDatabase, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
+    QStackedWidget, QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
 )
 
 from gui.theme import (
@@ -121,14 +121,26 @@ class MainWindow(QMainWindow):
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
+    _view_mode_sig  = pyqtSignal(str)          # "orb" | "panel"
+    _dismiss_sig    = pyqtSignal(float)        # delay_secs before hiding orb/panel to tray
+    _restore_sig    = pyqtSignal()             # wake/restore orb/panel from tray
+    _move_orb_sig   = pyqtSignal(int, str)     # (monitor, corner)
 
     def __init__(self, face_path: str):
         super().__init__()
         self._face_path = face_path
 
-        # Load customization from config
+        # Load customization from config + per-node identity
+        from memory.config_manager import (
+            get_assistant_name,
+            get_assistant_subtitle,
+            get_node_identity,
+        )
         _cfg = _read_full_config()
-        self._assistant_name: str = (_cfg.get("assistant_name") or "JARVIS").strip()
+        _ident = get_node_identity()
+        self._assistant_name: str = get_assistant_name()
+        self._assistant_subtitle: str = get_assistant_subtitle()
+        self._default_view_mode: str = _ident.get("default_view_mode", "orb")
         _display = self._assistant_name.upper()
 
         # Apply the saved UI colour BEFORE panels/stylesheets are built
@@ -137,6 +149,9 @@ class MainWindow(QMainWindow):
             apply_ui_accent(_ui_color)
 
         self.setWindowTitle(f"{_display} — {APP_VERSION}")
+        _ico_candidate = CONFIG_DIR.parent / "assets" / "hercules.ico"
+        if _ico_candidate.is_file():
+            self.setWindowIcon(QIcon(str(_ico_candidate)))
         self.setMinimumSize(_MIN_W, _MIN_H)
         self.resize(_DEFAULT_W, _DEFAULT_H)
 
@@ -465,6 +480,34 @@ class MainWindow(QMainWindow):
         LOOK.on_change(lambda _k: self._on_look_changed(_k))
         QTimer.singleShot(0, self._update_connectors)
         QTimer.singleShot(250, self._start_boot)
+
+        # Phase 2: Floating Orb, Multi-Monitor Annotation Overlay, System Tray
+        from plugins.orb import FloatingOrbWidget
+        from plugins.screen_annotate import ScreenAnnotationManager
+
+        self._view_mode = self._default_view_mode
+        self._dismissed = False
+        self._quitting = False
+        self._dismiss_timer = QTimer(self)
+        self._dismiss_timer.setSingleShot(True)
+        self._dismiss_timer.timeout.connect(self._do_dismiss)
+
+        self._orb = FloatingOrbWidget(assistant_name=_display)
+        self._orb.expand_requested.connect(lambda: self.set_view_mode("panel"))
+        self._orb.dismiss_requested.connect(lambda: self.dismiss_orb(0.0))
+        self._orb.mute_toggled.connect(self._toggle_mute)
+        self._orb.interrupt_requested.connect(self._do_interrupt)
+        self._orb.move_monitor_requested.connect(self.move_orb)
+        self._orb.quit_requested.connect(self.request_quit)
+
+        self._annotations = ScreenAnnotationManager(self)
+        self._tray: QSystemTrayIcon | None = None
+        self._setup_tray()
+
+        self._view_mode_sig.connect(self.set_view_mode)
+        self._dismiss_sig.connect(self.dismiss_orb)
+        self._restore_sig.connect(self.restore_from_dismiss)
+        self._move_orb_sig.connect(self.move_orb)
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -1064,12 +1107,8 @@ class MainWindow(QMainWindow):
 
             # ── Windows ───────────────────────────────────────────────────────
             if _os == "Windows":
-                pythonw  = python.parent / "pythonw.exe"
-                target   = str(pythonw if pythonw.exists() else python)
-                lnk      = str(desktop / "J.A.R.V.I.S.lnk")
-                icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
-                self._create_lnk_windows(lnk, target, str(script),
-                                         str(script.parent), icon_loc)
+                from scripts.setup_hercules_launcher import install_shortcuts
+                install_shortcuts()
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
             elif _os == "Darwin":
@@ -1255,7 +1294,7 @@ class MainWindow(QMainWindow):
         self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._title_lbl.setToolTip(self._subtitle(display))
         name_col.addWidget(self._title_lbl)
-        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  PERSONAL AI SYSTEM")
+        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  {self._assistant_subtitle}")
         self._sub_lbl.setFont(px_font(9, QFont.Weight.DemiBold, spacing=2.2))
         self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
         name_col.addWidget(self._sub_lbl)
@@ -1266,6 +1305,17 @@ class MainWindow(QMainWindow):
         self._state_chip.setFixedSize(220, 34)
         lay.addWidget(self._state_chip)
         lay.addStretch()
+
+        self._orb_mode_btn = QPushButton("◎  ORB MODE")
+        self._orb_mode_btn.setFixedHeight(28)
+        self._orb_mode_btn.setFont(px_font(10, QFont.Weight.DemiBold, spacing=1.3))
+        self._orb_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._orb_mode_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._orb_mode_btn.setToolTip("Collapse Command Panel to Floating Orb")
+        self._orb_mode_btn.setStyleSheet(btn_css("dim", align="center"))
+        self._orb_mode_btn.clicked.connect(lambda: self.set_view_mode("orb"))
+        lay.addWidget(self._orb_mode_btn)
+        lay.addSpacing(10)
 
         clock_col = QVBoxLayout()
         clock_col.setSpacing(0)
@@ -1288,8 +1338,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _subtitle(display: str) -> str:
-        return ("Just A Rather Very Intelligent System"
-                if display.replace(".", "") == "JARVIS" else "Personal AI Assistant")
+        from memory.config_manager import get_assistant_subtitle
+        return get_assistant_subtitle()
 
     def _fit_side_columns(self) -> None:
         """Side columns grow with the window, within limits, so the centre keeps
@@ -2904,6 +2954,7 @@ class MainWindow(QMainWindow):
         self._brief_btn.setStyleSheet(btn_css("on" if enabled else "off"))
 
     def _open_customize(self):
+        from memory.config_manager import get_assistant_name
         cfg = _read_full_config()
         if self._customize_overlay:
             try:
@@ -2912,7 +2963,7 @@ class MainWindow(QMainWindow):
                 pass
         cw = self.centralWidget()
         ov = CustomizeOverlay(
-            cfg.get("assistant_name", "JARVIS") or "JARVIS",
+            get_assistant_name(),
             cfg.get("user_name", ""),
             cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
             cfg.get("voice_name", ""),
@@ -2932,13 +2983,17 @@ class MainWindow(QMainWindow):
     def _apply_name_update(self, name: str, user_name: str, ui_color: str = "",
                            voice: str = ""):
         """Update all name/theme-dependent UI elements and persist to config."""
-        self._assistant_name = name.strip() or "JARVIS"
+        from memory.config_manager import get_node_identity
+        _default_name = get_node_identity()["display_name"]
+        self._assistant_name = name.strip() or _default_name
         display = self._assistant_name.upper()
         self.setWindowTitle(f"{display} — {APP_VERSION}")
         self._title_lbl.setText(display)
         self._title_lbl.setToolTip(self._subtitle(display))
         self._log._ai_name_lc = self._assistant_name.lower()
         self.hud._assistant_name = display
+        if hasattr(self, "_orb") and self._orb is not None:
+            self._orb.set_assistant_name(display)
 
         color_changed = False
         if ui_color:
@@ -3179,6 +3234,8 @@ class MainWindow(QMainWindow):
             return
         self._muted = muted
         self.hud.muted = muted
+        if hasattr(self, "_orb") and self._orb is not None:
+            self._orb.set_muted(muted)
         self._style_mute_btn()
         if muted:
             self._apply_state("MUTED")
@@ -3207,6 +3264,8 @@ class MainWindow(QMainWindow):
         self.hud.speaking = (state == "SPEAKING")
         if hasattr(self, "_state_chip"):
             self._state_chip.set_state(state)
+        if hasattr(self, "_orb") and self._orb is not None:
+            self._orb.set_state(state)
 
     def _check_config(self) -> bool:
         from memory.config_manager import get_gemini_key
@@ -3248,7 +3307,143 @@ class MainWindow(QMainWindow):
             self._overlay.hide()
             self._overlay = None
         self._apply_state("LISTENING")
-        self._assistant_name = _read_full_config().get("assistant_name", "JARVIS") or "JARVIS"
+        from memory.config_manager import get_assistant_name
+        self._assistant_name = get_assistant_name()
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
+
+    # ── Phase 2: Dual-Mode Orb <-> Command Panel, Tray, Dismiss, Move ─────────
+
+    def _setup_tray(self) -> None:
+        try:
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                return
+            ico_path = CONFIG_DIR.parent / "assets" / "hercules.ico"
+            icon = QIcon(str(ico_path)) if ico_path.is_file() else self.windowIcon()
+            if icon.isNull():
+                pm = QPixmap(32, 32)
+                pm.fill(Qt.GlobalColor.transparent)
+                p = QPainter(pm)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.setBrush(QBrush(QColor(C.PRI)))
+                p.setPen(QPen(QColor(C.GREEN), 2))
+                p.drawEllipse(3, 3, 26, 26)
+                p.end()
+                icon = QIcon(pm)
+
+            tray = QSystemTrayIcon(icon, self)
+            tray.setToolTip(f"{self._assistant_name} — {self._assistant_subtitle}")
+            menu = QMenu()
+            act_orb = menu.addAction("Show Floating Orb")
+            act_panel = menu.addAction("Open Command Panel")
+            act_dismiss = menu.addAction("Dismiss (Hide to Tray)")
+            menu.addSeparator()
+            act_mute = menu.addAction("Toggle Mute")
+            act_quit = menu.addAction(f"Quit {self._assistant_name}")
+
+            act_orb.triggered.connect(lambda: self.set_view_mode("orb"))
+            act_panel.triggered.connect(lambda: self.set_view_mode("panel"))
+            act_dismiss.triggered.connect(lambda: self.dismiss_orb(0.0))
+            act_mute.triggered.connect(self._toggle_mute)
+            act_quit.triggered.connect(self.request_quit)
+
+            tray.setContextMenu(menu)
+            tray.activated.connect(self._on_tray_activated)
+            tray.show()
+            self._tray = tray
+        except Exception as e:
+            print(f"[Tray] unavailable: {e}")
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            if self._dismissed:
+                self.restore_from_dismiss()
+            elif self._view_mode == "orb":
+                self.set_view_mode("panel")
+            else:
+                self.set_view_mode("orb")
+
+    def show_initial_view(self) -> None:
+        if not self._ready or self._default_view_mode == "panel":
+            self.set_view_mode("panel")
+        else:
+            self.set_view_mode("orb")
+
+    def set_view_mode(self, mode: str) -> dict:
+        m = str(mode or "orb").strip().lower()
+        if m not in ("orb", "panel"):
+            m = "orb"
+        self._dismiss_timer.stop()
+        self._dismissed = False
+        self._view_mode = m
+        if m == "panel":
+            self._orb.hide()
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        else:
+            self.hide()
+            self._orb.show()
+            self._orb.raise_()
+        return {"ok": True, "mode": m}
+
+    def _do_dismiss(self) -> None:
+        self._dismissed = True
+        self._orb.hide()
+        self.hide()
+        self._log.append_log(
+            f"SYS: {self._assistant_name} dismissed to tray. Say wake word or click tray icon to wake."
+        )
+
+    def dismiss_orb(self, delay_secs: float = 0.0) -> dict:
+        delay = max(0.0, min(15.0, float(delay_secs or 0.0)))
+        self._dismiss_timer.stop()
+        if delay <= 0.0:
+            self._do_dismiss()
+        else:
+            self._dismiss_timer.start(int(delay * 1000))
+        return {"ok": True, "dismissed": delay <= 0.0, "delay_secs": delay}
+
+    def restore_from_dismiss(self) -> dict:
+        self._dismiss_timer.stop()
+        if self._dismissed:
+            return self.set_view_mode(self._view_mode or self._default_view_mode)
+        return self.set_view_mode(self._view_mode or self._default_view_mode)
+
+    def move_orb(self, monitor: int, corner: str = "bottom_right") -> dict:
+        res = self._orb.move_to_monitor(monitor, corner)
+        if res.get("ok") and self._view_mode == "orb" and not self._dismissed:
+            self._orb.show()
+            self._orb.raise_()
+        return res
+
+    def request_quit(self) -> None:
+        self._quitting = True
+        self.close()
+
+    def closeEvent(self, event) -> None:
+        self._quitting = True
+        self._dismiss_timer.stop()
+        try:
+            if hasattr(self, "_annotations") and self._annotations is not None:
+                self._annotations.shutdown()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_orb") and self._orb is not None:
+                self._orb.close()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_tray", None) is not None:
+                self._tray.hide()
+        except Exception:
+            pass
+        event.accept()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
 

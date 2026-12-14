@@ -319,7 +319,11 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
 
     files = sorted(plugins_dir.glob("*.py"), key=lambda p: p.name)  # deterministic order
     for path in files:
-        if path.name.startswith("_") or path.name == "fleet_mcp_bridge.py":
+        if path.name.startswith("_") or path.name in (
+            "fleet_mcp_bridge.py",
+            "orb.py",
+            "screen_annotate.py",
+        ):
             continue
         try:
             module_name = f"plugins.{path.stem}"

@@ -3,6 +3,23 @@
   "node": "beelink-hercules",
   "platform": "windows",
   "allowActions": false,
+  "identity": {
+    "display_name": "HERCULES",
+    "subtitle": "FLEET VOICE DIRECTOR",
+    "default_view_mode": "orb",
+    "wake_words": [
+      "hey hercules",
+      "hercules"
+    ],
+    "dismiss_phrases": [
+      "that's all for now",
+      "we're done",
+      "we are done",
+      "thank you that is all",
+      "dismiss",
+      "go to sleep"
+    ]
+  },
   "mcp": {
     "endpoint": "http://127.0.0.1:8797/mcp",
     "bearer_token_key": "fleet_mcp_token",

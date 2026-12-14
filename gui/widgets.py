@@ -145,7 +145,11 @@ class LogWidget(QTextEdit):
         self._pos     = 0
         self._tag     = "sys"
         self._fmt     = QTextCharFormat()
-        self._ai_name_lc = "jarvis"   # updated when assistant name changes
+        try:
+            from memory.config_manager import get_assistant_name
+            self._ai_name_lc = get_assistant_name().lower()
+        except Exception:
+            self._ai_name_lc = "hercules"
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._sig.connect(self._enqueue)
@@ -367,16 +371,21 @@ class FileDropZone(QWidget):
         pick_file = menu.addAction("📄  Choose a file…")
         pick_dir = menu.addAction("📁  Choose a folder…  (for coding)")
         chosen = menu.exec(QCursor.pos())
+        try:
+            from memory.config_manager import get_assistant_name
+            _asst = get_assistant_name()
+        except Exception:
+            _asst = "HERCULES"
         if chosen is pick_dir:
             path = QFileDialog.getExistingDirectory(
-                self, "Select a project folder for JARVIS", str(Path.home()))
+                self, f"Select a project folder for {_asst}", str(Path.home()))
             if path:
                 self._set_file(path)
             return
         if chosen is not pick_file:
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select a file for JARVIS", str(Path.home()),
+            self, f"Select a file for {_asst}", str(Path.home()),
             "All Files (*.*);;"
             "Images (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.svg);;"
             "Documents (*.pdf *.docx *.txt *.md *.pptx);;"

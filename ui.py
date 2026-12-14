@@ -23,7 +23,17 @@ import psutil
 # Before any Qt import: Qt's video backend prints signed stream URLs otherwise.
 os.environ.setdefault("QT_LOGGING_RULES", "qt.multimedia.*=false")
 
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QApplication
+
+if QApplication.instance() is None:
+    try:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
+    except Exception:
+        pass
 
 from gui import hud as _gui_hud
 from gui import metrics as _gui_metrics
@@ -100,11 +110,19 @@ def _apply_ui_scale() -> None:
 class JarvisUI:
     def __init__(self, face_path: str, size=None):
         _apply_ui_scale()
+        if QApplication.instance() is None:
+            try:
+                QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+                    Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+                )
+            except Exception:
+                pass
         self._app = QApplication.instance() or QApplication(sys.argv)
+        self._app.setQuitOnLastWindowClosed(False)
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
-        self._win.show()
+        self._win.show_initial_view()
 
     @property
     def muted(self) -> bool:
@@ -214,6 +232,11 @@ class JarvisUI:
         GIL, so no signal/lock is needed for this cosmetic value."""
         try:
             self._win.hud.set_audio_level(level)
+        except Exception:
+            pass
+        try:
+            if hasattr(self._win, "_orb") and self._win._orb is not None:
+                self._win._orb.set_audio_level(level)
         except Exception:
             pass
 
@@ -382,3 +405,50 @@ class JarvisUI:
     def stop_speaking(self):
         if not self.muted:
             self.set_state("LISTENING")
+
+    # ── Phase 2: Thread-safe local UI tools (Orb <-> Panel, Annotate) ─────────
+
+    def set_view_mode(self, mode: str = "orb") -> dict:
+        m = str(mode or "orb").strip().lower()
+        if m not in ("orb", "panel"):
+            return {"ok": False, "error": f"Invalid view mode {mode!r}; expected 'orb' or 'panel'"}
+        self._win._view_mode_sig.emit(m)
+        return {"ok": True, "mode": m}
+
+    def dismiss_orb(self, delay_secs: float = 1.5) -> dict:
+        delay = max(0.0, min(15.0, float(delay_secs if delay_secs is not None else 1.5)))
+        self._win._dismiss_sig.emit(delay)
+        return {"ok": True, "scheduled": True, "delay_secs": delay}
+
+    def restore_from_dismiss(self) -> None:
+        self._win._restore_sig.emit()
+
+    def move_orb(self, monitor: int, corner: str = "bottom_right") -> dict:
+        from plugins.orb import VALID_CORNERS
+        from plugins.screen_annotate import get_ordered_screens
+        screens = get_ordered_screens()
+        try:
+            mon = int(monitor)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"Invalid monitor {monitor!r}"}
+        if mon < 1 or mon > len(screens):
+            return {"ok": False, "error": f"Monitor {mon} out of range (1..{len(screens)})"}
+        c = str(corner or "bottom_right").strip().lower()
+        if c not in VALID_CORNERS:
+            return {"ok": False, "error": f"Invalid corner {corner!r}; expected one of {VALID_CORNERS}"}
+        self._win._move_orb_sig.emit(mon, c)
+        return {"ok": True, "monitor": mon, "corner": c}
+
+    def annotate_screen(self, monitor: int, shapes: list, duration_secs: float = 8.0) -> dict:
+        try:
+            mon = int(monitor)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"Invalid monitor {monitor!r}"}
+        dur = float(duration_secs if duration_secs is not None else 8.0)
+        return self._win._annotations.annotate_threadsafe(mon, list(shapes or []), duration_secs=dur)
+
+    def clear_annotations(self) -> dict:
+        return self._win._annotations.clear_threadsafe()
+
+    def set_capture_hidden(self, hidden: bool) -> None:
+        self._win._annotations.set_capture_hidden(bool(hidden))

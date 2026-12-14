@@ -1,0 +1,373 @@
+"""
+Phase 2 verification suite for Mark-LVIII Hybrid (Beelink Hercules Pilot).
+
+Tests:
+  - Per-node identity & branding: HERCULES / FLEET VOICE DIRECTOR across config,
+    MainWindow title/header/HUD, and Gemini Live system prompt (zero JARVIS).
+  - Normalized 0..1000 -> screen coordinate mapping across all 4 Beelink monitors
+    (including (-560, -1149) and 1080x1920 portrait) within +/-1 px (P2.1).
+  - Per-QScreen overlay instantiation (4 windows on Beelink), click-through
+    (WindowTransparentForInput + WS_EX_TRANSPARENT) (P2.3), and capture
+    exclusion (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE) (P2.2).
+  - Dual-mode Orb <-> Command Panel toggle, ui__dismiss_orb hide & restore,
+    ui__move_orb across monitors/corners, ui__annotate_screen shapes & auto-fade,
+    and ui__clear_annotations.
+  - All 5 ui__* tool declarations valid for Gemini LiveConnectConfig.
+  - Desktop & Start Menu Hercules Voice.lnk shortcuts + launch-hercules.vbs + icon.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from PyQt6.QtCore import QPointF, QRect, Qt
+from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtWidgets import QApplication
+
+# Ensure PassThrough policy is set before any QApplication is instantiated
+if QApplication.instance() is None:
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    return app
+
+
+def test_per_node_hercules_branding_and_prompt(qapp, tmp_path, monkeypatch):
+    import memory.config_manager as cm
+    import main as main_mod
+    from ui import JarvisUI
+
+    # Isolate api_keys.json so no custom user override masks node config
+    cfg_file = tmp_path / "api_keys.json"
+    cfg_file.write_text(json.dumps({"local_only": True}), encoding="utf-8")
+    monkeypatch.setattr(cm, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(cm, "get_gemini_key", lambda: "AIzaDummyTestKey_123456789012345")
+
+    node_cfg = json.loads((ROOT / "config" / "beelink-hercules.json").read_text(encoding="utf-8"))
+    assert node_cfg["allowActions"] is False
+    ident = node_cfg["identity"]
+    assert ident["display_name"] == "HERCULES"
+    assert ident["subtitle"] == "FLEET VOICE DIRECTOR"
+    assert ident["default_view_mode"] == "orb"
+    assert "hey hercules" in ident["wake_words"]
+    assert "that's all for now" in ident["dismiss_phrases"]
+    assert "JARVIS" not in json.dumps(node_cfg).upper()
+
+    assert cm.get_assistant_name() == "HERCULES"
+    assert cm.get_assistant_subtitle() == "FLEET VOICE DIRECTOR"
+
+    ui = JarvisUI("face.png")
+    try:
+        win = ui._win
+        assert "HERCULES" in win.windowTitle()
+        assert "JARVIS" not in win.windowTitle().upper()
+        assert win._title_lbl.text() == "HERCULES"
+        assert "FLEET VOICE DIRECTOR" in win._sub_lbl.text()
+        assert win.hud._assistant_name == "HERCULES"
+        assert win._orb.assistant_name == "HERCULES"
+        assert win._log._ai_name_lc == "hercules"
+        assert hasattr(win, "_orb_mode_btn")
+
+        # Build Gemini Live config and verify HERCULES branding + concise guidance
+        fake_live = SimpleNamespace(
+            _node_identity=cm.get_node_identity(),
+            _asst_name=cm.get_assistant_name(),
+            _asst_subtitle=cm.get_assistant_subtitle(),
+            _action_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+            _plugin_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+            _mcp_bridge=SimpleNamespace(get_tool_declarations=lambda: []),
+            _engine_caps=None,
+            _resume_handle=None,
+            _enhanced_live=False,
+            _tuned_live=False,
+        )
+        monkeypatch.setattr(main_mod, "API_CONFIG_PATH", cfg_file)
+        live_cfg = main_mod.JarvisLive._build_config(fake_live)
+        sys_inst = str(live_cfg.system_instruction)
+        assert "HERCULES" in sys_inst
+        assert "FLEET VOICE DIRECTOR" in sys_inst
+        assert "brief" in sys_inst.lower()
+        assert "JARVIS" not in sys_inst.upper()
+
+        # Verify all 5 ui__* declarations are present in LiveConnectConfig
+        decl_names = {d.name for d in live_cfg.tools[0].function_declarations}
+        assert {
+            "ui__set_view_mode",
+            "ui__dismiss_orb",
+            "ui__move_orb",
+            "ui__annotate_screen",
+            "ui__clear_annotations",
+        } <= decl_names
+    finally:
+        win = ui._win
+        win._orb.hide()
+        win._annotations.shutdown()
+        win.hide()
+        win._clock_tmr.stop()
+        win._metric_tmr.stop()
+        win._tasks_tmr.stop()
+        win._apps_tmr.stop()
+
+
+def test_normalized_coordinate_mapping_all_beelink_monitors(qapp):
+    from plugins.screen_annotate import (
+        get_ordered_screens,
+        normalize_to_local_point,
+        normalize_to_screen_point,
+    )
+
+    # Exact Beelink G0.3 monitor rectangles (2 landscape + 2 portrait, negative origins)
+    beelink_rects = [
+        QRect(0, 0, 1360, 768),          # Monitor 1 Primary
+        QRect(-560, -1149, 1920, 1080),  # Monitor 2 negative X & Y
+        QRect(1360, -1144, 1080, 1920),  # Monitor 3 90-deg portrait
+        QRect(2440, -1138, 1080, 1920),  # Monitor 4 270-deg portrait
+    ]
+
+    for rect in beelink_rects:
+        # Center (500, 500)
+        gx, gy = normalize_to_screen_point(rect, 500, 500)
+        lx, ly = normalize_to_local_point(rect, 500, 500)
+        assert abs(gx - (rect.x() + rect.width() * 0.5)) <= 1.0
+        assert abs(gy - (rect.y() + rect.height() * 0.5)) <= 1.0
+        assert abs(lx - rect.width() * 0.5) <= 1.0
+        assert abs(ly - rect.height() * 0.5) <= 1.0
+
+        # Corners (0,0) and (1000,1000)
+        gx0, gy0 = normalize_to_screen_point(rect, 0, 0)
+        gx1, gy1 = normalize_to_screen_point(rect, 1000, 1000)
+        assert abs(gx0 - rect.x()) <= 1.0
+        assert abs(gy0 - rect.y()) <= 1.0
+        assert abs(gx1 - (rect.x() + rect.width())) <= 1.0
+        assert abs(gy1 - (rect.y() + rect.height())) <= 1.0
+
+        # Arbitrary target (250, 750)
+        gxa, gya = normalize_to_screen_point(rect, 250, 750)
+        assert abs(gxa - (rect.x() + rect.width() * 0.25)) <= 1.0
+        assert abs(gya - (rect.y() + rect.height() * 0.75)) <= 1.0
+
+    # Also verify against live QGuiApplication.screens()
+    live_screens = get_ordered_screens()
+    assert len(live_screens) >= 1
+    for scr in live_screens:
+        g = scr.geometry()
+        gx, gy = normalize_to_screen_point(g, 500, 500)
+        assert abs(gx - (g.x() + g.width() * 0.5)) <= 1.0
+        assert abs(gy - (g.y() + g.height() * 0.5)) <= 1.0
+
+
+def test_per_screen_overlay_clickthrough_and_capture_exclusion(qapp):
+    from plugins.screen_annotate import (
+        ScreenAnnotationManager,
+        WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
+        get_ordered_screens,
+    )
+
+    screens = get_ordered_screens()
+    mgr = ScreenAnnotationManager()
+    try:
+        assert len(mgr.windows) == len(screens)
+        if len(screens) == 4:
+            assert len(mgr.windows) == 4
+
+        for idx, (win, scr) in enumerate(zip(mgr.windows, screens), start=1):
+            assert win.monitor_id == idx
+            assert win.geometry() == scr.geometry()
+
+            flags = win.windowFlags()
+            assert bool(flags & Qt.WindowType.FramelessWindowHint)
+            assert bool(flags & Qt.WindowType.WindowStaysOnTopHint)
+            assert bool(flags & Qt.WindowType.WindowTransparentForInput)
+            assert bool(flags & Qt.WindowType.Tool)
+            assert win.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            assert win.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        # Paint a shape on every monitor and verify native Win32 flags (P2.2 + P2.3)
+        for mon_idx in range(1, len(mgr.windows) + 1):
+            res = mgr.annotate(
+                mon_idx,
+                [
+                    {"type": "circle", "x": 500, "y": 500, "radius": 40, "label": f"M{mon_idx}"},
+                    {"type": "box", "x": 100, "y": 100, "w": 150, "h": 100},
+                    {"type": "arrow", "x1": 200, "y1": 200, "x2": 450, "y2": 450},
+                    {"type": "label", "x": 600, "y": 300, "text": "TEST"},
+                ],
+                duration_secs=4.0,
+            )
+            assert res["ok"] is True
+            qapp.processEvents()
+
+            win = mgr.windows[mon_idx - 1]
+            assert win.isVisible()
+            if sys.platform == "win32":
+                import ctypes
+
+                hwnd = int(win.winId())
+                assert hwnd != 0
+                ex_style = int(ctypes.windll.user32.GetWindowLongW(hwnd, -20))
+                assert (ex_style & WS_EX_TRANSPARENT) != 0
+                assert (ex_style & WS_EX_LAYERED) != 0
+                assert win.native_status["ws_ex_transparent"] is True
+                assert win.native_status["exclude_from_capture"] is True
+
+        # Capture-hidden hook parity
+        mgr.set_capture_hidden(True)
+        qapp.processEvents()
+        for win in mgr.windows:
+            assert not win.isVisible()
+
+        mgr.set_capture_hidden(False)
+        qapp.processEvents()
+        for win in mgr.windows:
+            assert win.isVisible()
+
+        # Clear immediately
+        clr = mgr.clear()
+        qapp.processEvents()
+        assert clr["ok"] is True
+        for win in mgr.windows:
+            assert not win.isVisible()
+            assert win.shapes == []
+
+        # Auto-fade timer expires cleanly
+        mgr.annotate(1, [{"type": "circle", "x": 500, "y": 500, "radius": 30}], duration_secs=0.25)
+        qapp.processEvents()
+        assert mgr.windows[0].isVisible()
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and mgr.windows[0].isVisible():
+            qapp.processEvents()
+            time.sleep(0.03)
+        assert not mgr.windows[0].isVisible()
+        assert mgr.windows[0].shapes == []
+    finally:
+        mgr.shutdown()
+
+
+def test_orb_panel_toggle_dismiss_and_move_across_monitors(qapp, tmp_path, monkeypatch):
+    import memory.config_manager as cm
+    from plugins.screen_annotate import get_ordered_screens
+    from ui import JarvisUI
+
+    cfg_file = tmp_path / "api_keys.json"
+    cfg_file.write_text(json.dumps({"local_only": True}), encoding="utf-8")
+    monkeypatch.setattr(cm, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(cm, "get_gemini_key", lambda: "AIzaDummyTestKey_123456789012345")
+
+    ui = JarvisUI("face.png")
+    win = ui._win
+    try:
+        qapp.processEvents()
+        # Default mode on Beelink is "orb"
+        assert win._view_mode == "orb"
+        assert win._orb.isVisible()
+        assert not win.isVisible()
+
+        # Toggle Orb -> Panel via ui.set_view_mode("panel")
+        r_panel = ui.set_view_mode("panel")
+        qapp.processEvents()
+        assert r_panel["ok"] is True
+        assert win._view_mode == "panel"
+        assert win.isVisible()
+        assert not win._orb.isVisible()
+
+        # Collapse Panel -> Orb via "ORB MODE" header button click
+        win._orb_mode_btn.click()
+        qapp.processEvents()
+        assert win._view_mode == "orb"
+        assert win._orb.isVisible()
+        assert not win.isVisible()
+
+        # Double-click orb -> expands back to Panel
+        win._orb.expand_requested.emit()
+        qapp.processEvents()
+        assert win._view_mode == "panel"
+        assert win.isVisible()
+        assert not win._orb.isVisible()
+
+        # Back to orb and move across all available monitors & corners
+        ui.set_view_mode("orb")
+        qapp.processEvents()
+        screens = get_ordered_screens()
+        for mon in range(1, len(screens) + 1):
+            for corner in ("bottom_right", "top_left", "center"):
+                res = ui.move_orb(mon, corner)
+                qapp.processEvents()
+                assert res["ok"] is True
+                scr_geom = screens[mon - 1].geometry()
+                orb_center = win._orb.geometry().center()
+                assert scr_geom.contains(orb_center), (
+                    f"Orb center {orb_center} not inside Monitor {mon} {scr_geom}"
+                )
+
+        # Auto-dismiss hides orb & panel; restore brings orb back
+        d_res = ui.dismiss_orb(delay_secs=0.0)
+        qapp.processEvents()
+        assert d_res["ok"] is True
+        assert win._dismissed is True
+        assert not win._orb.isVisible()
+        assert not win.isVisible()
+
+        ui.restore_from_dismiss()
+        qapp.processEvents()
+        assert win._dismissed is False
+        assert win._orb.isVisible()
+    finally:
+        win._orb.hide()
+        win._annotations.shutdown()
+        win.hide()
+        win._clock_tmr.stop()
+        win._metric_tmr.stop()
+        win._tasks_tmr.stop()
+        win._apps_tmr.stop()
+
+
+def test_desktop_and_start_menu_shortcuts_exist():
+    vbs = ROOT / "scripts" / "launch-hercules.vbs"
+    ico = ROOT / "assets" / "hercules.ico"
+    desktop_lnk = Path.home() / "Desktop" / "Hercules Voice.lnk"
+    start_menu_lnk = (
+        Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+        / "Hercules Voice.lnk"
+    )
+
+    assert vbs.is_file()
+    assert "switch-voice.ps1" in vbs.read_text(encoding="utf-8")
+    assert ico.is_file() and ico.stat().st_size > 1000
+    assert desktop_lnk.is_file()
+    assert start_menu_lnk.is_file()
+
+    try:
+        from win32com.client import Dispatch  # type: ignore
+
+        sh = Dispatch("WScript.Shell")
+        for lnk in (desktop_lnk, start_menu_lnk):
+            sc = sh.CreateShortCut(str(lnk))
+            assert sc.TargetPath.lower().endswith("wscript.exe")
+            assert "launch-hercules.vbs" in sc.Arguments
+            assert "hercules.ico" in sc.IconLocation.lower()
+    except ImportError:
+        pass

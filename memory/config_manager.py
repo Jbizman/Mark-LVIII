@@ -116,18 +116,74 @@ def _write_keyring_gemini_key(key: str) -> bool:
         return False
 
 
+def get_node_config_path() -> Path:
+    """Return active node config path (MARK_LVIII_NODE_CONFIG or beelink-hercules.json)."""
+    env_cfg = os.environ.get("MARK_LVIII_NODE_CONFIG", "").strip()
+    return Path(env_cfg) if env_cfg else (CONFIG_DIR / "beelink-hercules.json")
+
+
+def load_node_config() -> dict:
+    """Read active node config JSON safely. Returns {} on any error."""
+    p = get_node_config_path()
+    try:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+_DEFAULT_WAKE_WORDS = ["hey hercules", "hercules"]
+_DEFAULT_DISMISS_PHRASES = [
+    "that's all for now",
+    "we're done",
+    "we are done",
+    "thank you that is all",
+    "dismiss",
+    "go to sleep",
+]
+
+
+def get_node_identity() -> dict:
+    """Return per-node identity & branding configuration."""
+    raw = load_node_config()
+    ident = raw.get("identity") if isinstance(raw.get("identity"), dict) else {}
+    display_name = str(ident.get("display_name") or "HERCULES").strip() or "HERCULES"
+    subtitle = str(ident.get("subtitle") or "FLEET VOICE DIRECTOR").strip() or "FLEET VOICE DIRECTOR"
+    view_mode = str(ident.get("default_view_mode") or "orb").strip().lower()
+    if view_mode not in ("orb", "panel"):
+        view_mode = "orb"
+
+    wake_raw = ident.get("wake_words")
+    if isinstance(wake_raw, list):
+        wake_words = [str(w).strip().lower() for w in wake_raw if str(w).strip()]
+    else:
+        wake_words = []
+    if not wake_words:
+        wake_words = list(_DEFAULT_WAKE_WORDS)
+
+    dismiss_raw = ident.get("dismiss_phrases")
+    if isinstance(dismiss_raw, list):
+        dismiss_phrases = [str(p).strip().lower() for p in dismiss_raw if str(p).strip()]
+    else:
+        dismiss_phrases = []
+    if not dismiss_phrases:
+        dismiss_phrases = list(_DEFAULT_DISMISS_PHRASES)
+
+    return {
+        "display_name": display_name,
+        "subtitle": subtitle,
+        "default_view_mode": view_mode,
+        "wake_words": wake_words,
+        "dismiss_phrases": dismiss_phrases,
+    }
+
+
 def get_allow_actions() -> bool:
     """Return node config allowActions flag (deny-by-default False)."""
-    env_cfg = os.environ.get("MARK_LVIII_NODE_CONFIG", "").strip()
-    candidates = [Path(env_cfg)] if env_cfg else [CONFIG_DIR / "beelink-hercules.json"]
-    for p in candidates:
-        try:
-            if p.is_file():
-                raw = json.loads(p.read_text(encoding="utf-8"))
-                return bool(raw.get("allowActions", False))
-        except Exception:
-            pass
-    return False
+    raw = load_node_config()
+    return bool(raw.get("allowActions", False))
 
 
 @_locked
@@ -194,8 +250,16 @@ def is_configured() -> bool:
 
 
 def get_assistant_name() -> str:
-    """Return the configured assistant name, or 'JARVIS' if not set."""
-    return load_api_keys().get("assistant_name", "JARVIS") or "JARVIS"
+    """Return the configured assistant name, falling back to node identity display_name."""
+    custom = (load_api_keys().get("assistant_name") or "").strip()
+    if custom:
+        return custom
+    return get_node_identity()["display_name"]
+
+
+def get_assistant_subtitle() -> str:
+    """Return the configured per-node subtitle (e.g. FLEET VOICE DIRECTOR)."""
+    return get_node_identity()["subtitle"]
 
 
 def get_user_name() -> str:
@@ -208,7 +272,8 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
     """Persist assistant name and user name to config."""
     ensure_config_dir()
     data = _read_for_write()
-    data["assistant_name"] = assistant_name.strip() or "JARVIS"
+    default_name = get_node_identity()["display_name"]
+    data["assistant_name"] = assistant_name.strip() or default_name
     data["user_name"] = user_name.strip()
     _write_config(data)
 

@@ -74,9 +74,10 @@ from actions.background_monitor import (
 def _fetch_news_sync(*_args, **_kwargs) -> str:
     return ""
 from memory.config_manager     import (
-    get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
+    get_assistant_name, get_assistant_subtitle, get_brief_enabled,
+    get_media_resolution, get_node_identity, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
-    get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
+    get_wake_word_enabled, save_wake_word_enabled, get_input_device, get_output_device,
 )
 from core                     import gemini as _gemini
 from core.plugin_loader        import discover_plugins
@@ -346,9 +347,12 @@ def _load_system_prompt() -> str:
     try:
         return PROMPT_PATH.read_text(encoding="utf-8")
     except Exception:
+        asst = get_assistant_name()
+        sub = get_assistant_subtitle()
         return (
-            "You are JARVIS, Tony Stark's AI assistant. "
-            "Be concise, direct, and always use the provided tools to complete tasks. "
+            f"You are {asst}, {sub}. "
+            "Be concise, direct, give the brief answer first and offer to expand if asked, "
+            "and always use the provided tools to complete tasks. "
             "Never simulate or guess results — always call the appropriate tool."
         )
 
@@ -426,7 +430,7 @@ TOOL_DECLARATIONS = [
         "name": "manage_monitor",
         "description": (
             "Add, remove, or list background monitoring topics. "
-            "JARVIS checks these topics once a day and alerts the user when there is a new development. "
+            "The assistant checks these topics once a day and alerts the user when there is a new development. "
             "Use 'add' when the user says 'monitor X', 'track X', 'follow X'. "
             "Use 'remove' when the user says 'stop monitoring X'. "
             "Use 'list' when the user asks what is being monitored. "
@@ -448,13 +452,13 @@ TOOL_DECLARATIONS = [
         },
     },
     {
-        "name": "shutdown_jarvis",
+        "name": "shutdown_assistant",
         "description": (
             "Shuts the assistant's program down completely - it closes at once. "
             "Only when the user explicitly asks to quit, close, exit or turn off "
-            "the assistant itself ('shut down', 'close Jarvis', 'exit'), in any "
+            "the assistant itself ('shut down', 'close Hercules', 'exit'), in any "
             "language. NOT for thanks, 'that's all', 'bye', 'see you' or the end "
-            "of a topic: then just answer briefly - the assistant stays on."
+            "of a topic or 'go to sleep': use ui__dismiss_orb for dismissal so the assistant stays ready."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -524,6 +528,124 @@ TOOL_DECLARATIONS = [
     },
 ]
 
+UI_TOOL_DECLARATIONS = [
+    {
+        "name": "ui__set_view_mode",
+        "description": (
+            "Switch the assistant's desktop display between the compact floating 'orb' "
+            "and the full 'panel' command interface."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode": {
+                    "type": "STRING",
+                    "enum": ["orb", "panel"],
+                    "description": "Target view mode: 'orb' or 'panel'.",
+                },
+            },
+            "required": ["mode"],
+        },
+    },
+    {
+        "name": "ui__dismiss_orb",
+        "description": (
+            "Hide the floating orb and command panel to the system tray after finishing "
+            "the current spoken response. Call when the user finishes talking ('that's all "
+            "for now', 'we're done', 'dismiss', 'go to sleep')."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "delay_secs": {
+                    "type": "NUMBER",
+                    "description": "Seconds to wait after speech completes before hiding (default 1.5).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "ui__move_orb",
+        "description": (
+            "Move the floating orb to a specific monitor (1..4, where 1 is primary) "
+            "and corner on that monitor."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "monitor": {
+                    "type": "INTEGER",
+                    "description": "1-based monitor number (1=Primary, 2..4=secondary monitors).",
+                },
+                "corner": {
+                    "type": "STRING",
+                    "enum": ["bottom_right", "bottom_left", "top_right", "top_left", "center"],
+                    "description": "Placement corner on the target monitor (default 'bottom_right').",
+                },
+            },
+            "required": ["monitor"],
+        },
+    },
+    {
+        "name": "ui__annotate_screen",
+        "description": (
+            "Draw read-only click-through visual highlights (circle, box/rect, arrow, label) "
+            "on a monitor using normalized 0..1000 coordinates. Highlights fade out automatically."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "monitor": {
+                    "type": "INTEGER",
+                    "description": "1-based target monitor number (1=Primary, 2..N=others).",
+                },
+                "shapes": {
+                    "type": "ARRAY",
+                    "description": "List of visual shapes to draw in normalized 0..1000 coordinates.",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "type": {
+                                "type": "STRING",
+                                "enum": ["circle", "box", "rect", "arrow", "label"],
+                                "description": "Shape kind.",
+                            },
+                            "x": {"type": "NUMBER", "description": "Normalized X (0..1000)."},
+                            "y": {"type": "NUMBER", "description": "Normalized Y (0..1000)."},
+                            "w": {"type": "NUMBER", "description": "Normalized width (0..1000) for box/rect."},
+                            "h": {"type": "NUMBER", "description": "Normalized height (0..1000) for box/rect."},
+                            "x1": {"type": "NUMBER", "description": "Start/left X (0..1000) for arrow or box."},
+                            "y1": {"type": "NUMBER", "description": "Start/top Y (0..1000) for arrow or box."},
+                            "x2": {"type": "NUMBER", "description": "End/right X (0..1000) for arrow or box."},
+                            "y2": {"type": "NUMBER", "description": "End/bottom Y (0..1000) for arrow or box."},
+                            "radius": {"type": "NUMBER", "description": "Normalized radius (0..500) for circle."},
+                            "text": {"type": "STRING", "description": "Text for label or shape caption."},
+                            "label": {"type": "STRING", "description": "Optional caption label."},
+                            "color": {"type": "STRING", "description": "Optional hex color (e.g. '#00d4ff')."},
+                        },
+                        "required": ["type"],
+                    },
+                },
+                "duration_secs": {
+                    "type": "NUMBER",
+                    "description": "Auto-fade duration in seconds (default 8.0).",
+                },
+            },
+            "required": ["monitor", "shapes"],
+        },
+    },
+    {
+        "name": "ui__clear_annotations",
+        "description": "Immediately clear all visual annotations across all monitors.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+            "required": [],
+        },
+    },
+]
+
 class _ReconnectSignal(Exception):
     """Raised inside the session TaskGroup to force a clean, voluntary reconnect
     (e.g. the user picked a new voice — the voice is fixed at connect time, so
@@ -568,7 +690,11 @@ class JarvisLive:
         # reconnect: a dropped connection is not news about Wayland.
         self._platform_notes_shown = False
         self.ui             = ui
-        self._asst_name     = "JARVI    S"   # updated each session from config
+        self._node_identity = get_node_identity()
+        self._asst_name     = get_assistant_name()
+        self._asst_subtitle = get_assistant_subtitle()
+        self._pending_auto_dismiss = False
+        self._dismiss_called_in_turn = False
         self.session              = None
         self.audio_in_queue       = None
         self.out_queue            = None
@@ -654,7 +780,7 @@ class JarvisLive:
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
 
         _base_dir = Path(__file__).resolve().parent
-        _inline_names = {t["name"] for t in TOOL_DECLARATIONS}
+        _inline_names = {t["name"] for t in TOOL_DECLARATIONS} | {t["name"] for t in UI_TOOL_DECLARATIONS}
 
         # Phase 1 safety lock: legacy actions/*.py tools are physically excluded
         # from the voice process and never discovered or declared.
@@ -782,6 +908,7 @@ class JarvisLive:
         self.wake(reason="wake word")
 
     def wake(self, reason: str = "wake word") -> None:
+        self.ui.restore_from_dismiss()
         if self._awake:
             return
         self._awake = True
@@ -799,7 +926,8 @@ class JarvisLive:
             detector.reset()        # nothing heard before sleeping may wake it again
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
-        self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey Jarvis' to wake me.")
+        wake_phrase = (self._node_identity.get("wake_words") or ["hey hercules"])[0]
+        self.ui.write_log(f"SYS: Sleeping — {reason}. Say '{wake_phrase}' to wake me.")
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -871,6 +999,7 @@ class JarvisLive:
         try:
             return (self._action_registry.get_tool_declarations()
                     + self._plugin_registry.get_tool_declarations()
+                    + UI_TOOL_DECLARATIONS
                     + self._mcp_bridge.get_tool_declarations())
         except Exception as e:
             print(f"[ToolCatalog] {e}")
@@ -896,6 +1025,8 @@ class JarvisLive:
         from core import outcome
         parameters = parameters or {}
         try:
+            if name.startswith("ui__"):
+                return self._run_ui_tool_sync(name, parameters)
             if name.startswith(self._mcp_bridge.config.tool_prefix):
                 return self._mcp_bridge.call_tool_sync(name, parameters)
             if self._action_registry.has(name):
@@ -1224,11 +1355,13 @@ class JarvisLive:
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
             return
+        self.ui.restore_from_dismiss()
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
-        # "Hey Jarvis" or the WAKE NOW button.
+        # the configured wake word or the WAKE NOW button.
         if self._wake_enabled and not self._awake:
-            self.ui.write_log("SYS: I'm asleep — say 'Hey Jarvis' or tap WAKE NOW first.")
+            wake_phrase = (self._node_identity.get("wake_words") or ["hey hercules"])[0]
+            self.ui.write_log(f"SYS: I'm asleep — say '{wake_phrase}' or tap WAKE NOW first.")
             return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
@@ -1378,13 +1511,14 @@ class JarvisLive:
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
 
-        # Load customization from config
+        # Load customization + per-node identity from config
+        self._node_identity = get_node_identity()
+        self._asst_name = get_assistant_name()
+        self._asst_subtitle = get_assistant_subtitle()
         try:
             _cfg = json.loads(open(API_CONFIG_PATH, encoding="utf-8").read())
-            self._asst_name = (_cfg.get("assistant_name") or "JARVIS").strip()
             _user_name = (_cfg.get("user_name") or "").strip()
         except Exception:
-            self._asst_name = "JARVIS"
             _user_name = ""
 
         memory     = load_memory()
@@ -1411,10 +1545,13 @@ class JarvisLive:
                       'language. Never an archaic or aristocratic form, and never '
                       'the form from a different language than the one you are '
                       'speaking in this sentence.')
+        dismiss_list = ", ".join(self._node_identity.get("dismiss_phrases") or [])
         identity_ctx = (
             f"[IDENTITY]\n"
-            f"Your name is {self._asst_name}. "
+            f"Your name is {self._asst_name} ({self._asst_subtitle}). "
             f"Always refer to yourself as {self._asst_name}.\n"
+            f"CONCISE RESPONSE STYLE: Give the brief, direct answer first (1-2 sentences for status or quick checks), and offer to expand if asked.\n"
+            f"AUTO-DISMISS: When the user ends the interaction with a dismiss phrase ({dismiss_list}), say a brief closing line and call ui__dismiss_orb(delay_secs=1.5) instead of shutting down.\n"
             f"{_addr}\n\n"
         )
 
@@ -1424,6 +1561,7 @@ class JarvisLive:
         # discovered. Rename the assistant, add a plugin or move to another OS
         # and this follows without anyone editing a prompt.
         _all_decls = (TOOL_DECLARATIONS
+                      + UI_TOOL_DECLARATIONS
                       + self._action_registry.get_tool_declarations()
                       + self._plugin_registry.get_tool_declarations()
                       + self._mcp_bridge.get_tool_declarations())
@@ -1574,11 +1712,60 @@ class JarvisLive:
 
         return out
 
+    def _run_ui_tool_sync(self, name: str, args: dict) -> str:
+        """Execute a safe local ui__* tool through thread-safe UI signals."""
+        args = args or {}
+        if name == "ui__set_view_mode":
+            res = self.ui.set_view_mode(args.get("mode", "orb"))
+        elif name == "ui__dismiss_orb":
+            delay = float(args.get("delay_secs", 1.5) if args.get("delay_secs") is not None else 1.5)
+            res = self.ui.dismiss_orb(delay)
+        elif name == "ui__move_orb":
+            res = self.ui.move_orb(args.get("monitor", 1), args.get("corner", "bottom_right"))
+        elif name == "ui__annotate_screen":
+            res = self.ui.annotate_screen(
+                args.get("monitor", 1),
+                args.get("shapes") or [],
+                args.get("duration_secs", 8.0) if args.get("duration_secs") is not None else 8.0,
+            )
+        elif name == "ui__clear_annotations":
+            res = self.ui.clear_annotations()
+        else:
+            res = {"ok": False, "error": f"Unknown UI tool: {name}"}
+        return json.dumps(res)
+
+    async def _delayed_dismiss_after_speech(self, delay_secs: float) -> None:
+        """Wait for current TTS playback to finish, then dismiss orb/panel after delay_secs."""
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            with self._speaking_lock:
+                speaking = self._is_speaking
+            q = getattr(self, "audio_in_queue", None)
+            if not speaking and (q is None or q.empty()):
+                break
+            await asyncio.sleep(0.15)
+        await asyncio.sleep(max(0.0, min(15.0, float(delay_secs))))
+        self.ui.dismiss_orb(0.0)
+
+    def _matches_dismiss_phrase(self, text: str) -> bool:
+        low = re.sub(r"[^a-z0-9'\s]+", " ", (text or "").lower()).strip()
+        low = re.sub(r"\s+", " ", low)
+        if not low:
+            return False
+        for phrase in self._node_identity.get("dismiss_phrases") or ():
+            p = re.sub(r"[^a-z0-9'\s]+", " ", phrase.lower()).strip()
+            p = re.sub(r"\s+", " ", p)
+            if not p:
+                continue
+            if p == low or f" {p} " in f" {low} ":
+                return True
+        return False
+
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         name = fc.name
         args = dict(fc.args or {})
 
-        print(f"[JARVIS] 🔧 {name}  {args}")
+        print(f"[{self._asst_name}] 🔧 {name}  {args}")
         _t_tool = time.monotonic()
         self.ui.set_state("THINKING")
 
@@ -1608,6 +1795,16 @@ class JarvisLive:
                 # the work itself.
                 result = search_memory(args.get("query", ""), limit=8)
 
+            elif name == "ui__dismiss_orb":
+                self._dismiss_called_in_turn = True
+                delay = float(args.get("delay_secs", 1.5) if args.get("delay_secs") is not None else 1.5)
+                delay = max(0.0, min(15.0, delay))
+                self._keep_task(asyncio.create_task(self._delayed_dismiss_after_speech(delay)))
+                result = json.dumps({"ok": True, "scheduled": True, "delay_secs": delay})
+
+            elif name.startswith("ui__"):
+                result = self._run_ui_tool_sync(name, args)
+
             elif name.startswith(self._mcp_bridge.config.tool_prefix):
                 _cid = getattr(fc, "id", None)
                 def _on_interim(raw_name: str) -> None:
@@ -1636,7 +1833,13 @@ class JarvisLive:
                         print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
                         _stall = "camera"
                     else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                        if _platform.system() != "Windows":
+                            self.ui.set_capture_hidden(True)
+                        try:
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                        finally:
+                            if _platform.system() != "Windows":
+                                self.ui.set_capture_hidden(False)
                         print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
                         _stall = "screen"
                     self._pending_vision = (img_b, mime_t, user_text, angle)
@@ -1673,7 +1876,7 @@ class JarvisLive:
                 else:
                     result = "Specify action (add/remove/list) and a topic."
 
-            elif name == "shutdown_jarvis":
+            elif name in ("shutdown_assistant", "shutdown_jarvis"):
                 self.ui.write_log("SYS: Shutdown requested.")
                 async def _do_shutdown():
                     # The goodbye is said while the summary is written, and the
@@ -2041,6 +2244,11 @@ class JarvisLive:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                _low_in = full_in.lower()
+                                if any(w in _low_in for w in (self._node_identity.get("wake_words") or ())):
+                                    self.ui.restore_from_dismiss()
+                                if self._matches_dismiss_phrase(full_in):
+                                    self._pending_auto_dismiss = True
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
@@ -2062,11 +2270,19 @@ class JarvisLive:
                                 self._session_log.append(f"{self._asst_name}: {full_out}")
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "jarvis",
+                                        "type": "log", "speaker": self._asst_name.lower(),
                                         "text": full_out,
                                         "ts": datetime.now().isoformat(),
                                     }))
                             out_buf = []
+
+                            if self._pending_auto_dismiss:
+                                self._pending_auto_dismiss = False
+                                if not self._dismiss_called_in_turn:
+                                    self._keep_task(
+                                        asyncio.create_task(self._delayed_dismiss_after_speech(1.5))
+                                    )
+                            self._dismiss_called_in_turn = False
 
                             if self._vision_close_pending:
                                 # This turn_complete IS the vision answer — close camera + release busy flag
@@ -2876,11 +3092,14 @@ class JarvisLive:
                     if self._wake_enabled and wake_ok and (first_connect or not self._awake):
                         self._awake = False
                         self.ui.set_state("SLEEPING")
-                        self.ui.write_log("SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
+                        wake_phrase = (self._node_identity.get("wake_words") or ["hey hercules"])[0]
+                        self.ui.write_log(
+                            f"SYS: {self._asst_name} online — sleeping. Say '{wake_phrase}' to wake me."
+                        )
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")
-                        self.ui.write_log("SYS: JARVIS online.")
+                        self.ui.write_log(f"SYS: {self._asst_name} online.")
 
                     # What this machine will not permit, said once, on screen.
                     #
