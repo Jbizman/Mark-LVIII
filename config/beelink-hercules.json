@@ -9,6 +9,7 @@
     "default_view_mode": "orb",
     "avatar_style": "orb",
     "orb_size": "medium",
+    "voice_name": "Fenrir",
     "wake_words": [
       "hey hercules",
       "hercules"

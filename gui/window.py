@@ -496,6 +496,7 @@ class MainWindow(QMainWindow):
             assistant_name=_display,
             avatar_style=_ident.get("avatar_style", "orb"),
             orb_size=_ident.get("orb_size", "medium"),
+            voice_name=_ident.get("voice_name", "Fenrir"),
         )
         self._orb.expand_requested.connect(lambda: self.set_view_mode("panel"))
         self._orb.dismiss_requested.connect(lambda: self.dismiss_orb(0.0))
@@ -504,6 +505,7 @@ class MainWindow(QMainWindow):
         self._orb.move_monitor_requested.connect(self.move_orb)
         self._orb.style_changed.connect(self._sync_tray_style_checks)
         self._orb.size_changed.connect(self._sync_tray_size_checks)
+        self._orb.voice_changed.connect(self._on_orb_voice_changed)
         self._orb.quit_requested.connect(self.request_quit)
 
         self._annotations = ScreenAnnotationManager(self)
@@ -3035,6 +3037,8 @@ class MainWindow(QMainWindow):
         self._refresh_identity_rows()
 
         if voice_changed and self.on_voice_change:
+            if hasattr(self, "_orb") and self._orb is not None:
+                self._orb.set_voice_name(voice, persist=False)
             self.on_voice_change()
 
     def _centre_overlay(self, ov) -> None:
@@ -3376,6 +3380,19 @@ class MainWindow(QMainWindow):
                 size_group.addAction(a)
                 self._tray_size_actions[key] = a
 
+            from plugins.orb import LIVE_VOICE_OPTIONS
+            voice_menu = menu.addMenu("Voice")
+            voice_group = QActionGroup(voice_menu)
+            voice_group.setExclusive(True)
+            self._tray_voice_actions: dict[str, QAction] = {}
+            for key, label in LIVE_VOICE_OPTIONS:
+                a = voice_menu.addAction(label)
+                a.setCheckable(True)
+                a.setChecked(self._orb.voice_name == key)
+                a.triggered.connect(lambda _chk=False, k=key: self.set_voice_name(k))
+                voice_group.addAction(a)
+                self._tray_voice_actions[key] = a
+
             menu.addSeparator()
             act_mute = menu.addAction("Toggle Mute")
             act_quit = menu.addAction(f"Quit {self._assistant_name}")
@@ -3401,11 +3418,31 @@ class MainWindow(QMainWindow):
         for k, act in getattr(self, "_tray_size_actions", {}).items():
             act.setChecked(k == size)
 
+    def _sync_tray_voice_checks(self, voice: str) -> None:
+        for k, act in getattr(self, "_tray_voice_actions", {}).items():
+            act.setChecked(k == voice)
+
     def set_avatar_style(self, style: str) -> str:
         return self._orb.set_avatar_style(style, persist=True)
 
     def set_orb_size(self, size: str) -> str:
         return self._orb.set_orb_size(size, persist=True)
+
+    def set_voice_name(self, voice: str) -> str:
+        return self._orb.set_voice_name(voice, persist=True)
+
+    def _on_orb_voice_changed(self, voice: str) -> None:
+        self._sync_tray_voice_checks(voice)
+        try:
+            from memory.config_manager import load_api_keys, save_voice
+            if load_api_keys().get("voice_name"):
+                save_voice(voice)
+        except Exception:
+            pass
+        self._refresh_identity_rows()
+        self._log.append_log(f"SYS: Voice set — {voice}")
+        if self.on_voice_change:
+            self.on_voice_change()
 
     def _on_tray_activated(self, reason) -> None:
         if reason in (

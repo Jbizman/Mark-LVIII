@@ -70,6 +70,7 @@ def test_per_node_hercules_branding_and_prompt(qapp, tmp_path, monkeypatch):
     assert ident["default_view_mode"] == "orb"
     assert ident["avatar_style"] == "orb"
     assert ident["orb_size"] == "medium"
+    assert ident["voice_name"] == "Fenrir"
     assert "hey hercules" in ident["wake_words"]
     assert "that's all for now" in ident["dismiss_phrases"]
     assert "JARVIS" not in json.dumps(node_cfg).upper()
@@ -443,4 +444,74 @@ def test_orb_avatar_style_and_size_switching_and_persistence(qapp, tmp_path, mon
     finally:
         orb.hide()
         orb.close()
+
+
+def test_live_voice_selection_persistence_and_reconnect(qapp, tmp_path, monkeypatch):
+    import shutil
+    import main as main_mod
+    import memory.config_manager as cm
+    from ui import JarvisUI
+
+    node_copy = tmp_path / "beelink-hercules.json"
+    shutil.copy2(ROOT / "config" / "beelink-hercules.json", node_copy)
+    monkeypatch.setenv("MARK_LVIII_NODE_CONFIG", str(node_copy))
+
+    cfg_file = tmp_path / "api_keys.json"
+    cfg_file.write_text(json.dumps({"local_only": True}), encoding="utf-8")
+    monkeypatch.setattr(cm, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(cm, "get_gemini_key", lambda: "AIzaDummyTestKey_123456789012345")
+    monkeypatch.setattr(main_mod, "API_CONFIG_PATH", cfg_file)
+
+    assert cm.VALID_LIVE_VOICES == (
+        "Fenrir", "Charon", "Orus", "Puck", "Aoede", "Kore", "Leda", "Zephyr"
+    )
+    assert cm.get_node_identity()["voice_name"] == "Fenrir"
+
+    ui = JarvisUI("face.png")
+    win = ui._win
+    try:
+        reconnect_calls = []
+        win.on_voice_change = lambda: reconnect_calls.append("reconnected")
+
+        # Switch to a female voice via MainWindow / Orb menu action
+        chosen = win.set_voice_name("Aoede")
+        qapp.processEvents()
+        assert chosen == "Aoede"
+        assert win._orb.voice_name == "Aoede"
+        assert reconnect_calls == ["reconnected"]
+
+        persisted = json.loads(node_copy.read_text(encoding="utf-8"))
+        assert persisted["identity"]["voice_name"] == "Aoede"
+
+        # Verify LiveConnectConfig SpeechConfig reads Aoede from node identity
+        fake_live = SimpleNamespace(
+            _node_identity=cm.get_node_identity(),
+            _asst_name=cm.get_assistant_name(),
+            _asst_subtitle=cm.get_assistant_subtitle(),
+            _action_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+            _plugin_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+            _mcp_bridge=SimpleNamespace(get_tool_declarations=lambda: []),
+            _engine_caps=None,
+            _resume_handle=None,
+            _enhanced_live=False,
+            _tuned_live=False,
+            request_reconnect=lambda **kw: reconnect_calls.append(kw),
+        )
+        live_cfg = main_mod.JarvisLive._build_config(fake_live)
+        assert live_cfg.speech_config.voice_config.prebuilt_voice_config.voice_name == "Aoede"
+
+        # Verify JarvisLive.set_voice triggers reconnect with keep_context=False
+        fake_live._on_voice_change = lambda: main_mod.JarvisLive._on_voice_change(fake_live)
+        chosen2 = main_mod.JarvisLive.set_voice(fake_live, "Charon")
+        assert chosen2 == "Charon"
+        assert fake_live._node_identity["voice_name"] == "Charon"
+        assert reconnect_calls[-1] == {"keep_context": False, "reason": "new voice"}
+    finally:
+        win._orb.hide()
+        win._annotations.shutdown()
+        win.hide()
+        win._clock_tmr.stop()
+        win._metric_tmr.stop()
+        win._tasks_tmr.stop()
+        win._apps_tmr.stop()
 

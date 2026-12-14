@@ -1278,6 +1278,15 @@ class JarvisLive:
         voice is a deliberate, rare act; losing it on a dropped packet was not."""
         self.request_reconnect(keep_context=False, reason="new voice")
 
+    def set_voice(self, voice_name: str) -> str:
+        """Persist a new Gemini Live voice to node identity and trigger immediate reconnect."""
+        from memory.config_manager import save_node_identity_prefs
+        saved = save_node_identity_prefs(voice_name=voice_name)
+        self._node_identity = get_node_identity()
+        chosen = saved.get("voice_name") or self._node_identity.get("voice_name", "Fenrir")
+        self._on_voice_change()
+        return chosen
+
     def _on_audio_device_change(self):
         """Microphone or speaker changed. Both streams are opened inside the
         session TaskGroup, so they can only be re-opened by rebuilding it —
@@ -1639,7 +1648,7 @@ class JarvisLive:
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=get_voice()
+                        voice_name=self._node_identity.get("voice_name") or get_voice()
                     )
                 )
             ),

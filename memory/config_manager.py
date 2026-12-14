@@ -147,6 +147,13 @@ _DEFAULT_DISMISS_PHRASES = [
 
 VALID_AVATAR_STYLES = ("orb", "bot", "ring", "custom")
 VALID_ORB_SIZES = ("small", "medium", "large")
+VALID_LIVE_VOICES = ("Fenrir", "Charon", "Orus", "Puck", "Aoede", "Kore", "Leda", "Zephyr")
+_VOICE_LOOKUP = {v.lower(): v for v in VALID_LIVE_VOICES}
+
+
+def _normalize_voice_name(value: object, default: str = "Fenrir") -> str:
+    s = str(value or "").strip().lower()
+    return _VOICE_LOOKUP.get(s, default)
 
 
 def get_node_identity() -> dict:
@@ -164,6 +171,7 @@ def get_node_identity() -> dict:
     orb_size = str(ident.get("orb_size") or "medium").strip().lower()
     if orb_size not in VALID_ORB_SIZES:
         orb_size = "medium"
+    voice_name = _normalize_voice_name(ident.get("voice_name"), "Fenrir")
 
     wake_raw = ident.get("wake_words")
     if isinstance(wake_raw, list):
@@ -187,6 +195,7 @@ def get_node_identity() -> dict:
         "default_view_mode": view_mode,
         "avatar_style": avatar_style,
         "orb_size": orb_size,
+        "voice_name": voice_name,
         "wake_words": wake_words,
         "dismiss_phrases": dismiss_phrases,
     }
@@ -196,8 +205,9 @@ def get_node_identity() -> dict:
 def save_node_identity_prefs(
     avatar_style: str | None = None,
     orb_size: str | None = None,
+    voice_name: str | None = None,
 ) -> dict:
-    """Persist avatar_style and/or orb_size into the active node config JSON."""
+    """Persist avatar_style, orb_size, and/or voice_name into the active node config JSON."""
     p = get_node_config_path()
     if not p.is_file():
         return {}
@@ -211,6 +221,10 @@ def save_node_identity_prefs(
         sz = str(orb_size).strip().lower()
         if sz in VALID_ORB_SIZES:
             ident["orb_size"] = sz
+    if voice_name is not None:
+        vn = _VOICE_LOOKUP.get(str(voice_name).strip().lower())
+        if vn:
+            ident["voice_name"] = vn
     raw["identity"] = ident
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
@@ -319,26 +333,32 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
 # ── Assistant voice ──────────────────────────────────────────────────────────
 # Gemini Live prebuilt voices. Names are proper nouns — identical in every
 # language, so this list is safe to show verbatim in any locale.
-AVAILABLE_VOICES = ["Charon", "Puck", "Kore", "Fenrir", "Aoede"]
-DEFAULT_VOICE    = "Charon"
+AVAILABLE_VOICES = list(VALID_LIVE_VOICES)
+DEFAULT_VOICE    = "Fenrir"
 
 
 def get_voice() -> str:
-    """Return the configured Live voice, falling back to the default if unset
-    or if the stored value is not a voice we recognise."""
-    v = load_api_keys().get("voice_name", DEFAULT_VOICE) or DEFAULT_VOICE
-    return v if v in AVAILABLE_VOICES else DEFAULT_VOICE
+    """Return the configured Live voice, preferring node identity voice_name if unset."""
+    raw = load_api_keys().get("voice_name")
+    if raw:
+        v = _VOICE_LOOKUP.get(str(raw).strip().lower())
+        if v:
+            return v
+    return get_node_identity()["voice_name"]
 
 
 @_locked
 def save_voice(voice_name: str) -> None:
-    """Persist the chosen Live voice. Unknown names collapse to the default so a
-    bad value can never reach the API and break the session."""
+    """Persist the chosen Live voice to both api_keys.json and active node config."""
     ensure_config_dir()
     data = _read_for_write()
-    v = (voice_name or "").strip()
-    data["voice_name"] = v if v in AVAILABLE_VOICES else DEFAULT_VOICE
+    v = _normalize_voice_name(voice_name, DEFAULT_VOICE)
+    data["voice_name"] = v
     _write_config(data)
+    try:
+        save_node_identity_prefs(voice_name=v)
+    except Exception:
+        pass
 
 
 def get_wake_word_enabled() -> bool:

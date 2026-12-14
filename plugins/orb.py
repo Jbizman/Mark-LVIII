@@ -47,6 +47,7 @@ from gui.style import px_font, with_alpha
 from gui.theme import C
 from memory.config_manager import (
     VALID_AVATAR_STYLES,
+    VALID_LIVE_VOICES,
     VALID_ORB_SIZES,
     save_node_identity_prefs,
 )
@@ -59,6 +60,17 @@ ORB_SIZES: dict[str, int] = {
     "medium": 148,
     "large": 210,
 }
+LIVE_VOICE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("Fenrir", "Fenrir (Male)"),
+    ("Charon", "Charon (Male)"),
+    ("Orus", "Orus (Male)"),
+    ("Puck", "Puck (Male)"),
+    ("Aoede", "Aoede (Female)"),
+    ("Kore", "Kore (Female)"),
+    ("Leda", "Leda (Female)"),
+    ("Zephyr", "Zephyr (Female)"),
+)
+_VOICE_CANONICAL = {v.lower(): v for v in VALID_LIVE_VOICES}
 
 _DEFAULT_AVATARS_DIR = Path(__file__).resolve().parent.parent / "assets" / "avatars"
 
@@ -110,6 +122,7 @@ class FloatingOrbWidget(QWidget):
     move_monitor_requested = pyqtSignal(int, str)
     style_changed = pyqtSignal(str)
     size_changed = pyqtSignal(str)
+    voice_changed = pyqtSignal(str)
     quit_requested = pyqtSignal()
 
     def __init__(
@@ -117,6 +130,7 @@ class FloatingOrbWidget(QWidget):
         assistant_name: str = "HERCULES",
         avatar_style: str = "orb",
         orb_size: str = "medium",
+        voice_name: str = "Fenrir",
         avatars_dir: Path | None = None,
         parent: QWidget | None = None,
     ):
@@ -132,6 +146,7 @@ class FloatingOrbWidget(QWidget):
             if str(orb_size or "").strip().lower() in VALID_ORB_SIZES
             else "medium"
         )
+        self._voice_name = _VOICE_CANONICAL.get(str(voice_name or "").strip().lower(), "Fenrir")
         self._avatars_dir = Path(avatars_dir) if avatars_dir is not None else _DEFAULT_AVATARS_DIR
         self._custom_pixmap_key: tuple[str, int] | None = None
         self._custom_pixmap: QPixmap | None = None
@@ -180,6 +195,10 @@ class FloatingOrbWidget(QWidget):
     @property
     def orb_size(self) -> str:
         return self._orb_size
+
+    @property
+    def voice_name(self) -> str:
+        return self._voice_name
 
     @property
     def current_state(self) -> str:
@@ -244,6 +263,17 @@ class FloatingOrbWidget(QWidget):
         self.update()
         self.size_changed.emit(sz)
         return sz
+
+    def set_voice_name(self, voice: str, *, persist: bool = True) -> str:
+        vn = _VOICE_CANONICAL.get(str(voice or "").strip().lower(), "Fenrir")
+        self._voice_name = vn
+        if persist:
+            try:
+                save_node_identity_prefs(voice_name=vn)
+            except Exception:
+                pass
+        self.voice_changed.emit(vn)
+        return vn
 
     def set_state(self, state: str) -> None:
         s = str(state or "IDLE").strip().upper()
@@ -873,6 +903,17 @@ class FloatingOrbWidget(QWidget):
             size_group.addAction(a)
             size_actions[a] = key
 
+        voice_menu = menu.addMenu("Voice")
+        voice_group = QActionGroup(voice_menu)
+        voice_group.setExclusive(True)
+        voice_actions: dict[QAction, str] = {}
+        for key, label in LIVE_VOICE_OPTIONS:
+            a = voice_menu.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(self._voice_name == key)
+            voice_group.addAction(a)
+            voice_actions[a] = key
+
         move_menu = menu.addMenu("Move to Monitor")
         screens = get_ordered_screens()
         mon_actions = {}
@@ -899,6 +940,8 @@ class FloatingOrbWidget(QWidget):
             self.set_avatar_style(style_actions[chosen], persist=True)
         elif chosen in size_actions:
             self.set_orb_size(size_actions[chosen], persist=True)
+        elif chosen in voice_actions:
+            self.set_voice_name(voice_actions[chosen], persist=True)
         elif chosen in mon_actions:
             self.move_monitor_requested.emit(mon_actions[chosen], "bottom_right")
         elif chosen == act_dismiss:
