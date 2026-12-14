@@ -2332,6 +2332,7 @@ class JarvisLive:
                                 )
                         else:
                             fn_responses = []
+                            deferred_mcp_imgs: list[dict[str, str]] = []
                             for fc in _fcs:
                                 print(f"[JARVIS] 📞 {fc.name}")
                                 fr = await self._execute_tool(fc)
@@ -2340,12 +2341,14 @@ class JarvisLive:
                                 _mcp_imgs = self.__dict__.setdefault("_pending_mcp_images", {}).pop(_img_key, None)
                                 if not self._mcp_bridge.is_cancelled(_cid):
                                     if _mcp_imgs:
-                                        await self._send_mcp_images_to_session(_mcp_imgs)
+                                        deferred_mcp_imgs.extend(_mcp_imgs)
                                     fn_responses.append(fr)
                             if fn_responses:
                                 await self.session.send_tool_response(
                                     function_responses=fn_responses
                                 )
+                            if deferred_mcp_imgs:
+                                await self._send_mcp_images_to_session(deferred_mcp_imgs)
                             await self._flush_pending_vision()
         except Exception as e:
             print(f"[JARVIS] ❌ Recv: {e}")
@@ -2374,7 +2377,7 @@ class JarvisLive:
                 continue
             if getattr(self, "_engine", None) is None:
                 await self.session.send_realtime_input(
-                    media=types.Blob(data=img_bytes, mime_type=mime)
+                    video=types.Blob(data=img_bytes, mime_type=mime)
                 )
             else:
                 await self.session.send_client_content(

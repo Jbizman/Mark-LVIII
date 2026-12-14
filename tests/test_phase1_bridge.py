@@ -406,13 +406,15 @@ def test_capture_monitor_image_preserved_and_forwarded_via_realtime_input():
         assert res["_images"] == [{"mime_type": "image/jpeg", "data_b64": b64_str}]
         assert b64_str not in str(res["result"])
 
-        # 2) _handle_live_tool_call pops _images, sends Blob via send_realtime_input,
+        # 2) _handle_live_tool_call pops _images, sends Blob via send_realtime_input(video=...),
         #    and sends FunctionResponse with zero raw base64
         sent_media = []
         sent_tool_resps = []
 
-        async def _send_rt(*, media=None, **_kw):
-            sent_media.append(media)
+        async def _send_rt(*, video=None, media=None, **_kw):
+            assert media is None, "Deprecated media= argument must not be used on Gemini 3.1 Live"
+            assert video is not None
+            sent_media.append(video)
 
         async def _send_tr(*, function_responses=None):
             sent_tool_resps.extend(function_responses or [])
