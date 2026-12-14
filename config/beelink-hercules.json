@@ -7,6 +7,8 @@
     "display_name": "HERCULES",
     "subtitle": "FLEET VOICE DIRECTOR",
     "default_view_mode": "orb",
+    "avatar_style": "orb",
+    "orb_size": "medium",
     "wake_words": [
       "hey hercules",
       "hercules"

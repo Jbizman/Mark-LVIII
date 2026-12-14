@@ -22,9 +22,9 @@ from PyQt6.QtCore import (
     QUrl, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
-    QFontDatabase, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap, QRadialGradient, QShortcut,
+    QAction, QActionGroup, QBrush, QColor, QConicalGradient, QDragEnterEvent,
+    QDropEvent, QFont, QFontDatabase, QIcon, QKeySequence, QLinearGradient,
+    QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -492,12 +492,18 @@ class MainWindow(QMainWindow):
         self._dismiss_timer.setSingleShot(True)
         self._dismiss_timer.timeout.connect(self._do_dismiss)
 
-        self._orb = FloatingOrbWidget(assistant_name=_display)
+        self._orb = FloatingOrbWidget(
+            assistant_name=_display,
+            avatar_style=_ident.get("avatar_style", "orb"),
+            orb_size=_ident.get("orb_size", "medium"),
+        )
         self._orb.expand_requested.connect(lambda: self.set_view_mode("panel"))
         self._orb.dismiss_requested.connect(lambda: self.dismiss_orb(0.0))
         self._orb.mute_toggled.connect(self._toggle_mute)
         self._orb.interrupt_requested.connect(self._do_interrupt)
         self._orb.move_monitor_requested.connect(self.move_orb)
+        self._orb.style_changed.connect(self._sync_tray_style_checks)
+        self._orb.size_changed.connect(self._sync_tray_size_checks)
         self._orb.quit_requested.connect(self.request_quit)
 
         self._annotations = ScreenAnnotationManager(self)
@@ -3336,6 +3342,40 @@ class MainWindow(QMainWindow):
             act_orb = menu.addAction("Show Floating Orb")
             act_panel = menu.addAction("Open Command Panel")
             act_dismiss = menu.addAction("Dismiss (Hide to Tray)")
+
+            style_menu = menu.addMenu("Avatar Style")
+            style_group = QActionGroup(style_menu)
+            style_group.setExclusive(True)
+            self._tray_style_actions: dict[str, QAction] = {}
+            for key, label in (
+                ("orb", "Orb (Mark-LVIII)"),
+                ("bot", "Bot (Vector Robot)"),
+                ("ring", "Ring (Neon Halo)"),
+                ("custom", "Custom (assets/avatars/)"),
+            ):
+                a = style_menu.addAction(label)
+                a.setCheckable(True)
+                a.setChecked(self._orb.avatar_style == key)
+                a.triggered.connect(lambda _chk=False, k=key: self.set_avatar_style(k))
+                style_group.addAction(a)
+                self._tray_style_actions[key] = a
+
+            size_menu = menu.addMenu("Orb Size")
+            size_group = QActionGroup(size_menu)
+            size_group.setExclusive(True)
+            self._tray_size_actions: dict[str, QAction] = {}
+            for key, label in (
+                ("small", "Small (96x96)"),
+                ("medium", "Medium (148x148)"),
+                ("large", "Large (210x210)"),
+            ):
+                a = size_menu.addAction(label)
+                a.setCheckable(True)
+                a.setChecked(self._orb.orb_size == key)
+                a.triggered.connect(lambda _chk=False, k=key: self.set_orb_size(k))
+                size_group.addAction(a)
+                self._tray_size_actions[key] = a
+
             menu.addSeparator()
             act_mute = menu.addAction("Toggle Mute")
             act_quit = menu.addAction(f"Quit {self._assistant_name}")
@@ -3352,6 +3392,20 @@ class MainWindow(QMainWindow):
             self._tray = tray
         except Exception as e:
             print(f"[Tray] unavailable: {e}")
+
+    def _sync_tray_style_checks(self, style: str) -> None:
+        for k, act in getattr(self, "_tray_style_actions", {}).items():
+            act.setChecked(k == style)
+
+    def _sync_tray_size_checks(self, size: str) -> None:
+        for k, act in getattr(self, "_tray_size_actions", {}).items():
+            act.setChecked(k == size)
+
+    def set_avatar_style(self, style: str) -> str:
+        return self._orb.set_avatar_style(style, persist=True)
+
+    def set_orb_size(self, size: str) -> str:
+        return self._orb.set_orb_size(size, persist=True)
 
     def _on_tray_activated(self, reason) -> None:
         if reason in (

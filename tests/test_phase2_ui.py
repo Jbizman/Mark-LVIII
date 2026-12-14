@@ -68,6 +68,8 @@ def test_per_node_hercules_branding_and_prompt(qapp, tmp_path, monkeypatch):
     assert ident["display_name"] == "HERCULES"
     assert ident["subtitle"] == "FLEET VOICE DIRECTOR"
     assert ident["default_view_mode"] == "orb"
+    assert ident["avatar_style"] == "orb"
+    assert ident["orb_size"] == "medium"
     assert "hey hercules" in ident["wake_words"]
     assert "that's all for now" in ident["dismiss_phrases"]
     assert "JARVIS" not in json.dumps(node_cfg).upper()
@@ -371,3 +373,74 @@ def test_desktop_and_start_menu_shortcuts_exist():
             assert "hercules.ico" in sc.IconLocation.lower()
     except ImportError:
         pass
+
+
+def test_orb_avatar_style_and_size_switching_and_persistence(qapp, tmp_path, monkeypatch):
+    import shutil
+    import PIL.Image
+    import memory.config_manager as cm
+    from plugins.orb import FloatingOrbWidget, ORB_SIZES
+    from plugins.screen_annotate import get_ordered_screens
+
+    # Copy node config to tmp_path so persistence tests never dirty the repo config
+    node_copy = tmp_path / "beelink-hercules.json"
+    shutil.copy2(ROOT / "config" / "beelink-hercules.json", node_copy)
+    monkeypatch.setenv("MARK_LVIII_NODE_CONFIG", str(node_copy))
+
+    avatars_dir = tmp_path / "avatars"
+    avatars_dir.mkdir()
+    custom_png = avatars_dir / "custom_bot.png"
+    PIL.Image.new("RGBA", (128, 128), (0, 212, 255, 220)).save(custom_png, format="PNG")
+
+    orb = FloatingOrbWidget(
+        assistant_name="HERCULES",
+        avatar_style="orb",
+        orb_size="medium",
+        avatars_dir=avatars_dir,
+    )
+    try:
+        orb.show()
+        qapp.processEvents()
+
+        # Verify size switching (small/medium/large) + monitor bounds clamp + persistence
+        screens = get_ordered_screens()
+        avail = screens[0].availableGeometry()
+        if avail.isEmpty():
+            avail = screens[0].geometry()
+
+        for sz_name, expected_px in ORB_SIZES.items():
+            # Place near bottom-right corner before resizing up to verify clamp
+            orb.move(avail.right() - 40, avail.bottom() - 40)
+            chosen = orb.set_orb_size(sz_name, persist=True)
+            qapp.processEvents()
+            assert chosen == sz_name
+            assert orb.orb_size == sz_name
+            assert orb.width() == expected_px and orb.height() == expected_px
+            assert avail.contains(orb.geometry()) or (
+                orb.x() >= avail.x() and orb.y() >= avail.y()
+            )
+            persisted = json.loads(node_copy.read_text(encoding="utf-8"))
+            assert persisted["identity"]["orb_size"] == sz_name
+
+        # Verify style switching (orb / bot / ring / custom) across states + repaint + persistence
+        for st_name in ("orb", "bot", "ring", "custom"):
+            chosen_st = orb.set_avatar_style(st_name, persist=True)
+            assert chosen_st == st_name
+            assert orb.avatar_style == st_name
+            for state in ("IDLE", "LISTENING", "THINKING", "SPEAKING", "MUTED", "SLEEPING"):
+                orb.set_state(state)
+                orb.set_audio_level(0.65 if state == "SPEAKING" else 0.0)
+                orb.repaint()
+                qapp.processEvents()
+            persisted = json.loads(node_copy.read_text(encoding="utf-8"))
+            assert persisted["identity"]["avatar_style"] == st_name
+
+        assert orb._load_custom_pixmap(96) is not None
+        # Re-read via config_manager confirms round-trip persistence
+        reloaded = cm.get_node_identity()
+        assert reloaded["avatar_style"] == "custom"
+        assert reloaded["orb_size"] == "large"
+    finally:
+        orb.hide()
+        orb.close()
+

@@ -145,6 +145,10 @@ _DEFAULT_DISMISS_PHRASES = [
 ]
 
 
+VALID_AVATAR_STYLES = ("orb", "bot", "ring", "custom")
+VALID_ORB_SIZES = ("small", "medium", "large")
+
+
 def get_node_identity() -> dict:
     """Return per-node identity & branding configuration."""
     raw = load_node_config()
@@ -154,6 +158,12 @@ def get_node_identity() -> dict:
     view_mode = str(ident.get("default_view_mode") or "orb").strip().lower()
     if view_mode not in ("orb", "panel"):
         view_mode = "orb"
+    avatar_style = str(ident.get("avatar_style") or "orb").strip().lower()
+    if avatar_style not in VALID_AVATAR_STYLES:
+        avatar_style = "orb"
+    orb_size = str(ident.get("orb_size") or "medium").strip().lower()
+    if orb_size not in VALID_ORB_SIZES:
+        orb_size = "medium"
 
     wake_raw = ident.get("wake_words")
     if isinstance(wake_raw, list):
@@ -175,9 +185,37 @@ def get_node_identity() -> dict:
         "display_name": display_name,
         "subtitle": subtitle,
         "default_view_mode": view_mode,
+        "avatar_style": avatar_style,
+        "orb_size": orb_size,
         "wake_words": wake_words,
         "dismiss_phrases": dismiss_phrases,
     }
+
+
+@_locked
+def save_node_identity_prefs(
+    avatar_style: str | None = None,
+    orb_size: str | None = None,
+) -> dict:
+    """Persist avatar_style and/or orb_size into the active node config JSON."""
+    p = get_node_config_path()
+    if not p.is_file():
+        return {}
+    raw = load_node_config()
+    ident = dict(raw.get("identity") or {}) if isinstance(raw.get("identity"), dict) else {}
+    if avatar_style is not None:
+        st = str(avatar_style).strip().lower()
+        if st in VALID_AVATAR_STYLES:
+            ident["avatar_style"] = st
+    if orb_size is not None:
+        sz = str(orb_size).strip().lower()
+        if sz in VALID_ORB_SIZES:
+            ident["orb_size"] = sz
+    raw["identity"] = ident
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+    return ident
 
 
 def get_allow_actions() -> bool:
