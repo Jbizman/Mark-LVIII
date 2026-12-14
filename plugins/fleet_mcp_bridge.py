@@ -87,6 +87,10 @@ def _default_non_blocking() -> frozenset[str]:
     })
 
 
+def _default_tv_paper_gated() -> frozenset[str]:
+    return frozenset({"tv_paper_trade", "tv_paper_draw"})
+
+
 @dataclass(frozen=True)
 class BridgeConfig:
     endpoint: str = "http://127.0.0.1:8797/mcp"
@@ -98,6 +102,7 @@ class BridgeConfig:
     slow_call_timeouts_s: dict[str, float] = field(default_factory=_default_slow_timeouts)
     non_blocking_tools: frozenset[str] = field(default_factory=_default_non_blocking)
     allowlist: frozenset[str] = field(default_factory=frozenset)  # DENY-BY-DEFAULT
+    tv_paper_gated_tools: frozenset[str] = field(default_factory=_default_tv_paper_gated)
     interim_notice_delay_s: float = 2.0
 
     @classmethod
@@ -108,6 +113,10 @@ class BridgeConfig:
             str(k): float(v)
             for k, v in (mcp.get("slow_call_timeouts_s") or {}).items()
         }
+        if "tv_paper_gated_tools" in mcp:
+            gated = frozenset(mcp.get("tv_paper_gated_tools") or ())
+        else:
+            gated = _default_tv_paper_gated()
         return cls(
             endpoint=str(mcp.get("endpoint", "http://127.0.0.1:8797/mcp")),
             bearer_token_key=str(mcp.get("bearer_token_key", "fleet_mcp_token")),
@@ -118,6 +127,7 @@ class BridgeConfig:
             slow_call_timeouts_s=slow or _default_slow_timeouts(),
             non_blocking_tools=frozenset(mcp.get("non_blocking_tools") or ()),
             allowlist=frozenset(mcp.get("allowlist") or ()),
+            tv_paper_gated_tools=gated,
             interim_notice_delay_s=float(mcp.get("interim_notice_delay_s", 2.0)),
         )
 
@@ -287,6 +297,9 @@ class FleetMcpBridge:
 
         self._declarations: list[dict[str, Any]] = []
         self._tool_readonly: dict[str, bool] = {}
+        # Boot-default-OFF runtime arming gate for TradingView Paper CDP controls (9223).
+        # Never persisted as True on disk; resets to False on dismiss/sleep.
+        self._tv_paper_armed: bool = False
         self._inflight: dict[str, asyncio.Task[Any]] = {}
         self._cancelled_ring: deque[str] = deque(maxlen=_CANCEL_RING_SIZE)
         self._cancelled_set: set[str] = set()
@@ -478,7 +491,10 @@ class FleetMcpBridge:
             if not isinstance(tool, dict):
                 continue
             raw_name = str(tool.get("name") or "").strip()
-            if not raw_name or raw_name not in self._cfg.allowlist:
+            if not raw_name or (
+                raw_name not in self._cfg.allowlist
+                and raw_name not in self._cfg.tv_paper_gated_tools
+            ):
                 continue
 
             prefixed = f"{self._cfg.tool_prefix}{raw_name}"
@@ -512,9 +528,21 @@ class FleetMcpBridge:
             return None
         return prefixed_name[len(prefix):]
 
+    def set_tv_paper_armed(self, enabled: bool) -> bool:
+        """Arm or disarm CDP-only TradingView Paper controls (always False on boot)."""
+        self._tv_paper_armed = bool(enabled)
+        return self._tv_paper_armed
+
+    def is_tv_paper_armed(self) -> bool:
+        return bool(self._tv_paper_armed)
+
     def is_allowed(self, prefixed_name: str) -> bool:
         raw_name = self._strip_prefix(prefixed_name)
-        return raw_name is not None and raw_name in self._cfg.allowlist
+        if raw_name is None:
+            return False
+        if raw_name in self._cfg.tv_paper_gated_tools:
+            return bool(self._tv_paper_armed)
+        return raw_name in self._cfg.allowlist
 
     def scheduling(self, prefixed_name: str) -> str | None:
         raw_name = self._strip_prefix(prefixed_name)
@@ -595,7 +623,13 @@ class FleetMcpBridge:
     ) -> dict[str, Any]:
         """Execute an allowlisted MCP tool with timeout, interim notice, and cancellation."""
         raw_name = self._strip_prefix(prefixed_name)
-        if raw_name is None or raw_name not in self._cfg.allowlist:
+        if raw_name is not None and raw_name in self._cfg.tv_paper_gated_tools:
+            if not self._tv_paper_armed:
+                return {
+                    "error": "tv_paper_controls_off",
+                    "message": "TV Paper Controls are OFF. Enable TV PAPER in the Control Panel or Orb menu first.",
+                }
+        elif raw_name is None or raw_name not in self._cfg.allowlist:
             return {"error": "blocked_by_policy", "tool": prefixed_name}
 
         cid = str(call_id) if call_id else f"call-{self._next_id()}"
@@ -659,6 +693,12 @@ class FleetMcpBridge:
         call_id: str | None = None,
     ) -> str:
         """Synchronous bridge entry point for worker threads / PipelineEngine fallback."""
+        raw_chk = self._strip_prefix(prefixed_name)
+        if raw_chk is not None and raw_chk in self._cfg.tv_paper_gated_tools and not self._tv_paper_armed:
+            return json.dumps({
+                "error": "tv_paper_controls_off",
+                "message": "TV Paper Controls are OFF. Enable TV PAPER in the Control Panel or Orb menu first.",
+            })
         if not self.is_allowed(prefixed_name):
             return json.dumps({"error": "blocked_by_policy", "tool": prefixed_name})
 

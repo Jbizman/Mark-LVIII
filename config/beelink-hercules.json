@@ -62,6 +62,10 @@
       "tv_paper_status",
       "tv_paper_log_result",
       "tv_trading_lab_save"
+    ],
+    "tv_paper_gated_tools": [
+      "tv_paper_trade",
+      "tv_paper_draw"
     ]
   }
 }

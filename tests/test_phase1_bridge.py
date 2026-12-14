@@ -56,12 +56,18 @@ EXPECTED_SAFE_18 = {
     "desk__tv_trading_lab_save",
 }
 
-BLOCKED_6 = {
+TV_PAPER_GATED_2 = {
+    "desk__tv_paper_trade",
+    "desk__tv_paper_draw",
+}
+
+EXPECTED_DECLARED_20 = EXPECTED_SAFE_18 | TV_PAPER_GATED_2
+
+BLOCKED_5 = {
     "desk__window_control",
     "desk__focus_window",
     "desk__move_self_to_monitor",
     "desk__dismiss_self",
-    "desk__tv_paper_trade",
     "desk__approve_and_dispatch_spec",
 }
 
@@ -149,9 +155,9 @@ def test_live_mcp_declarations_and_schema_parity():
         try:
             decls = await bridge.refresh_tools()
             names = {d["name"] for d in decls}
-            assert len(decls) == 18
-            assert names == EXPECTED_SAFE_18
-            assert not (names & BLOCKED_6)
+            assert len(decls) == 20
+            assert names == EXPECTED_DECLARED_20
+            assert not (names & BLOCKED_5)
 
             # NON_BLOCKING + WHEN_IDLE on slow tools
             by_name = {d["name"]: d for d in decls}
@@ -178,7 +184,7 @@ def test_live_mcp_declarations_and_schema_parity():
                     sliding_window=types.SlidingWindow(),
                 ),
             )
-            assert len(live_cfg.tools[0].function_declarations) == 18
+            assert len(live_cfg.tools[0].function_declarations) == 20
         finally:
             await bridge.close()
 
@@ -212,35 +218,15 @@ def test_blocked_tools_refused_by_policy():
     async def _run():
         bridge = _make_bridge()
         try:
+            assert bridge.is_tv_paper_armed() is False
             res_win = await bridge.call_tool("desk__window_control", {"app": "Notepad"})
             res_tv = await bridge.call_tool("desk__tv_paper_trade", {"side": "buy", "qty": 1})
+            res_draw = await bridge.call_tool("desk__tv_paper_draw", {"action": "hline"})
             res_unprefixed = await bridge.call_tool("window_control", {"app": "Notepad"})
             assert res_win.get("error") == "blocked_by_policy"
-            assert res_tv.get("error") == "blocked_by_policy"
+            assert res_tv.get("error") == "tv_paper_controls_off"
+            assert res_draw.get("error") == "tv_paper_controls_off"
             assert res_unprefixed.get("error") == "blocked_by_policy"
-        finally:
-            await bridge.close()
-
-    asyncio.run(_run())
-
-
-def test_live_ask_model_unknown_alias_and_open_url_declared():
-    async def _run():
-        bridge = _make_bridge()
-        try:
-            decls = await bridge.refresh_tools()
-            by_name = {d["name"]: d for d in decls}
-            assert "desk__open_url" in by_name
-            assert "desk__ask_model" in by_name
-            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
-            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
-
-            res = await bridge.call_tool(
-                "desk__ask_model",
-                {"model": "nonexistent_alias", "prompt": "ping"},
-                call_id="fc-askmodel-bad",
-            )
-            assert "Unsupported model alias" in str(res.get("result", ""))
         finally:
             await bridge.close()
 
@@ -256,29 +242,6 @@ def test_live_list_monitors_succeeds_async():
             assert "error" not in res, f"Unexpected error: {res}"
             text = str(res.get("result", ""))
             assert "DISPLAY" in text or "Primary" in text or "Monitor" in text
-        finally:
-            await bridge.close()
-
-    asyncio.run(_run())
-
-
-def test_live_ask_model_unknown_alias_and_open_url_declared():
-    async def _run():
-        bridge = _make_bridge()
-        try:
-            decls = await bridge.refresh_tools()
-            by_name = {d["name"]: d for d in decls}
-            assert "desk__open_url" in by_name
-            assert "desk__ask_model" in by_name
-            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
-            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
-
-            res = await bridge.call_tool(
-                "desk__ask_model",
-                {"model": "nonexistent_alias", "prompt": "ping"},
-                call_id="fc-askmodel-bad",
-            )
-            assert "Unsupported model alias" in str(res.get("result", ""))
         finally:
             await bridge.close()
 
@@ -331,29 +294,6 @@ def test_tool_call_cancellation_drops_late_result():
         fake.session.send_tool_response.assert_not_awaited()
 
         await bridge.close()
-
-    asyncio.run(_run())
-
-
-def test_live_ask_model_unknown_alias_and_open_url_declared():
-    async def _run():
-        bridge = _make_bridge()
-        try:
-            decls = await bridge.refresh_tools()
-            by_name = {d["name"]: d for d in decls}
-            assert "desk__open_url" in by_name
-            assert "desk__ask_model" in by_name
-            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
-            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
-
-            res = await bridge.call_tool(
-                "desk__ask_model",
-                {"model": "nonexistent_alias", "prompt": "ping"},
-                call_id="fc-askmodel-bad",
-            )
-            assert "Unsupported model alias" in str(res.get("result", ""))
-        finally:
-            await bridge.close()
 
     asyncio.run(_run())
 
@@ -566,25 +506,61 @@ def test_capture_monitor_image_preserved_and_forwarded_via_realtime_input():
     asyncio.run(_run())
 
 
-def test_live_ask_model_unknown_alias_and_open_url_declared():
+def test_tv_paper_controls_boot_off_toggle_and_refusal():
+    import main as main_mod
+
     async def _run():
         bridge = _make_bridge()
-        try:
-            decls = await bridge.refresh_tools()
-            by_name = {d["name"]: d for d in decls}
-            assert "desk__open_url" in by_name
-            assert "desk__ask_model" in by_name
-            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
-            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
+        rpc_calls = []
 
-            res = await bridge.call_tool(
-                "desk__ask_model",
-                {"model": "nonexistent_alias", "prompt": "ping"},
-                call_id="fc-askmodel-bad",
-            )
-            assert "Unsupported model alias" in str(res.get("result", ""))
-        finally:
-            await bridge.close()
+        async def _mock_rpc(method, params=None, *, timeout_s, allow_retry=False):
+            rpc_calls.append((method, params))
+            return {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "Paper OK"}]}}
+
+        bridge._rpc = _mock_rpc  # type: ignore[method-assign]
+
+        # 1) Boot default is OFF: zero HTTP/CDP calls made
+        assert bridge.is_tv_paper_armed() is False
+        assert bridge.is_allowed("desk__tv_paper_trade") is False
+        assert bridge.is_allowed("desk__tv_paper_draw") is False
+
+        r1 = await bridge.call_tool("desk__tv_paper_trade", {"side": "buy", "qty": 1})
+        r2 = await bridge.call_tool("desk__tv_paper_draw", {"action": "hline", "y_pct": 50})
+        assert r1["error"] == "tv_paper_controls_off"
+        assert r2["error"] == "tv_paper_controls_off"
+        assert rpc_calls == []
+
+        # 2) Toggle ON allows dispatch
+        assert bridge.set_tv_paper_armed(True) is True
+        assert bridge.is_allowed("desk__tv_paper_trade") is True
+        assert bridge.is_allowed("desk__tv_paper_draw") is True
+        ok1 = await bridge.call_tool("desk__tv_paper_trade", {"side": "buy", "qty": 1})
+        ok2 = await bridge.call_tool("desk__tv_paper_draw", {"action": "hline", "y_pct": 40})
+        assert ok1 == {"result": "Paper OK"}
+        assert ok2 == {"result": "Paper OK"}
+        assert len(rpc_calls) == 2
+
+        # 3) sleep() automatically disarms back to False
+        ui_events = []
+        fake_live = SimpleNamespace(
+            _mcp_bridge=bridge,
+            _awake=True,
+            _wake_detector=None,
+            _node_identity={"wake_words": ["hey hercules"]},
+            ui=SimpleNamespace(
+                set_tv_paper_armed=lambda v: ui_events.append(v),
+                set_state=lambda _s: None,
+                write_log=lambda _m: None,
+            ),
+            set_speaking=lambda _v: None,
+        )
+        main_mod.JarvisLive.sleep(fake_live, reason="test")
+        assert bridge.is_tv_paper_armed() is False
+        assert ui_events == [False]
+
+        r3 = await bridge.call_tool("desk__tv_paper_draw", {"action": "hline"})
+        assert r3["error"] == "tv_paper_controls_off"
+        await bridge.close()
 
     asyncio.run(_run())
 

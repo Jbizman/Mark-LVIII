@@ -755,6 +755,7 @@ class JarvisLive:
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
+        self.ui.on_tv_paper_toggle = self._on_tv_paper_toggle
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
@@ -922,7 +923,12 @@ class JarvisLive:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
 
+    def _on_tv_paper_toggle(self, enabled: bool) -> bool:
+        return self._mcp_bridge.set_tv_paper_armed(bool(enabled))
+
     def sleep(self, reason: str = "timeout") -> None:
+        self._mcp_bridge.set_tv_paper_armed(False)
+        self.ui.set_tv_paper_armed(False)
         if not self._awake:
             return
         self._awake = False

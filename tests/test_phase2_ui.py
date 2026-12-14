@@ -600,3 +600,59 @@ def test_orb_system_move_and_double_click_preserved(qapp, monkeypatch):
         orb.hide()
         orb.close()
 
+
+def test_tv_paper_toggle_boot_off_sync_and_dismiss_disarms(qapp, tmp_path, monkeypatch):
+    import memory.config_manager as cm
+    from plugins.fleet_mcp_bridge import BridgeConfig, FleetMcpBridge
+    from ui import JarvisUI
+
+    cfg_file = tmp_path / "api_keys.json"
+    cfg_file.write_text(json.dumps({"local_only": True}), encoding="utf-8")
+    monkeypatch.setattr(cm, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(cm, "get_gemini_key", lambda: "AIzaDummyTestKey_123456789012345")
+
+    bridge = FleetMcpBridge(BridgeConfig.from_node_config(ROOT / "config" / "beelink-hercules.json"))
+    ui = JarvisUI("face.png")
+    win = ui._win
+    try:
+        ui.on_tv_paper_toggle = bridge.set_tv_paper_armed
+
+        # Boot default is ALWAYS OFF
+        assert win._tv_paper_armed is False
+        assert bridge.is_tv_paper_armed() is False
+        assert win._tv_paper_btn.text() == "TV PAPER: OFF"
+        assert win._tv_paper_btn.isChecked() is False
+        assert win._orb._tv_paper_armed is False
+
+        # Arm via Command Panel toggle button
+        win._tv_paper_btn.click()
+        qapp.processEvents()
+        assert win._tv_paper_armed is True
+        assert bridge.is_tv_paper_armed() is True
+        assert win._tv_paper_btn.text() == "TV PAPER: ON (9223)"
+        assert win._orb._tv_paper_armed is True
+
+        # dismiss_orb automatically disarms back to OFF
+        ui.dismiss_orb(delay_secs=0.0)
+        qapp.processEvents()
+        assert win._tv_paper_armed is False
+        assert bridge.is_tv_paper_armed() is False
+        assert win._tv_paper_btn.text() == "TV PAPER: OFF"
+        assert win._orb._tv_paper_armed is False
+
+        # Arm via orb signal and disarm via thread-safe JarvisUI.set_tv_paper_armed
+        win._orb.tv_paper_toggled.emit(True)
+        qapp.processEvents()
+        assert bridge.is_tv_paper_armed() is True
+        ui.set_tv_paper_armed(False)
+        qapp.processEvents()
+        assert bridge.is_tv_paper_armed() is False
+    finally:
+        win._orb.hide()
+        win._annotations.shutdown()
+        win.hide()
+        win._clock_tmr.stop()
+        win._metric_tmr.stop()
+        win._tasks_tmr.stop()
+        win._apps_tmr.stop()
+

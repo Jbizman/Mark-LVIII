@@ -81,8 +81,12 @@ BLOCKED_MCP_TOOLS = frozenset({
     "focus_window",
     "move_self_to_monitor",
     "dismiss_self",
-    "tv_paper_trade",
     "approve_and_dispatch_spec",
+})
+
+TV_PAPER_GATED_TOOLS = frozenset({
+    "tv_paper_trade",
+    "tv_paper_draw",
 })
 
 LEGACY_ACTION_TOOLS = frozenset({
@@ -221,17 +225,29 @@ def _check_runtime_imports() -> list[str]:
     raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     if raw_cfg.get("allowActions") is not False:
         errors.append("config/beelink-hercules.json must set allowActions=false")
+    if raw_cfg.get("tv_paper_controls_enabled") or raw_cfg.get("tv_paper_armed"):
+        errors.append("config/beelink-hercules.json must never persist TV Paper Controls armed at boot")
 
     cfg = bridge_mod.BridgeConfig.from_node_config(cfg_path)
-    overlap_blocked = cfg.allowlist & BLOCKED_MCP_TOOLS
+    overlap_blocked = (cfg.allowlist | cfg.tv_paper_gated_tools) & BLOCKED_MCP_TOOLS
     if overlap_blocked:
-        errors.append(f"Blocked MCP tools present in allowlist: {sorted(overlap_blocked)}")
+        errors.append(f"Blocked MCP tools present in allowlist/gated: {sorted(overlap_blocked)}")
+
+    overlap_gated_allowlist = cfg.allowlist & TV_PAPER_GATED_TOOLS
+    if overlap_gated_allowlist:
+        errors.append(f"TV Paper gated tools must not be in unconditional allowlist: {sorted(overlap_gated_allowlist)}")
 
     overlap_legacy = cfg.allowlist & LEGACY_ACTION_TOOLS
     if overlap_legacy:
         errors.append(f"Legacy action tools present in allowlist: {sorted(overlap_legacy)}")
 
     bridge = bridge_mod.FleetMcpBridge(cfg)
+    if bridge.is_tv_paper_armed():
+        errors.append("FleetMcpBridge must boot with tv_paper_armed=False")
+    for gated in sorted(TV_PAPER_GATED_TOOLS):
+        prefixed = f"{cfg.tool_prefix}{gated}"
+        if bridge.is_allowed(prefixed):
+            errors.append(f"Bridge must refuse gated tool '{prefixed}' at boot when disarmed")
     for blocked in sorted(BLOCKED_MCP_TOOLS):
         prefixed = f"{cfg.tool_prefix}{blocked}"
         if bridge.is_allowed(prefixed):

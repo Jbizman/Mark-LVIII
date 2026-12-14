@@ -123,6 +123,7 @@ class FloatingOrbWidget(QWidget):
     style_changed = pyqtSignal(str)
     size_changed = pyqtSignal(str)
     voice_changed = pyqtSignal(str)
+    tv_paper_toggled = pyqtSignal(bool)
     quit_requested = pyqtSignal()
 
     def __init__(
@@ -153,6 +154,7 @@ class FloatingOrbWidget(QWidget):
 
         self._state = "IDLE"
         self._muted = False
+        self._tv_paper_armed = False
         self._live_amp = 0.0
         self._amp_disp = 0.0
         self._phase = 0.0
@@ -276,6 +278,9 @@ class FloatingOrbWidget(QWidget):
                 pass
         self.voice_changed.emit(vn)
         return vn
+
+    def set_tv_paper_armed(self, armed: bool) -> None:
+        self._tv_paper_armed = bool(armed)
 
     def set_state(self, state: str) -> None:
         s = str(state or "IDLE").strip().upper()
@@ -946,6 +951,11 @@ class FloatingOrbWidget(QWidget):
             mon_actions[a] = i
 
         menu.addSeparator()
+        act_tv_paper = menu.addAction("TV Paper Controls (CDP 9223)")
+        act_tv_paper.setCheckable(True)
+        act_tv_paper.setChecked(self._tv_paper_armed)
+
+        menu.addSeparator()
         act_dismiss = menu.addAction("Dismiss (Hide to Tray)")
         act_quit = menu.addAction(f"Quit {self._assistant_name}")
 
@@ -966,6 +976,8 @@ class FloatingOrbWidget(QWidget):
             self.set_voice_name(voice_actions[chosen], persist=True)
         elif chosen in mon_actions:
             self.move_monitor_requested.emit(mon_actions[chosen], "bottom_right")
+        elif chosen == act_tv_paper:
+            self.tv_paper_toggled.emit(not self._tv_paper_armed)
         elif chosen == act_dismiss:
             self.dismiss_requested.emit()
         elif chosen == act_quit:

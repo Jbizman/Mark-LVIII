@@ -125,6 +125,7 @@ class MainWindow(QMainWindow):
     _dismiss_sig    = pyqtSignal(float)        # delay_secs before hiding orb/panel to tray
     _restore_sig    = pyqtSignal()             # wake/restore orb/panel from tray
     _move_orb_sig   = pyqtSignal(int, str)     # (monitor, corner)
+    _tv_paper_sig   = pyqtSignal(bool)         # runtime arm/disarm TV Paper CDP controls (boot OFF)
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -174,6 +175,8 @@ class MainWindow(QMainWindow):
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
+        self.on_tv_paper_toggle = None  # callable: (enabled: bool) -> bool
+        self._tv_paper_armed   = False  # MUST ALWAYS boot False (never persisted True)
         self._muted            = False
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
@@ -506,6 +509,7 @@ class MainWindow(QMainWindow):
         self._orb.style_changed.connect(self._sync_tray_style_checks)
         self._orb.size_changed.connect(self._sync_tray_size_checks)
         self._orb.voice_changed.connect(self._on_orb_voice_changed)
+        self._orb.tv_paper_toggled.connect(self._set_tv_paper_armed_ui)
         self._orb.quit_requested.connect(self.request_quit)
 
         self._annotations = ScreenAnnotationManager(self)
@@ -516,6 +520,7 @@ class MainWindow(QMainWindow):
         self._dismiss_sig.connect(self.dismiss_orb)
         self._restore_sig.connect(self.restore_from_dismiss)
         self._move_orb_sig.connect(self.move_orb)
+        self._tv_paper_sig.connect(self._set_tv_paper_armed_ui)
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -1323,6 +1328,21 @@ class MainWindow(QMainWindow):
         self._orb_mode_btn.setStyleSheet(btn_css("dim", align="center"))
         self._orb_mode_btn.clicked.connect(lambda: self.set_view_mode("orb"))
         lay.addWidget(self._orb_mode_btn)
+        lay.addSpacing(8)
+
+        self._tv_paper_btn = QPushButton("TV PAPER: OFF")
+        self._tv_paper_btn.setCheckable(True)
+        self._tv_paper_btn.setChecked(False)
+        self._tv_paper_btn.setFixedHeight(28)
+        self._tv_paper_btn.setFont(px_font(10, QFont.Weight.DemiBold, spacing=1.2))
+        self._tv_paper_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._tv_paper_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._tv_paper_btn.setToolTip(
+            "Arm/disarm TradingView Paper CDP controls (127.0.0.1:9223 only; always boots OFF)"
+        )
+        self._tv_paper_btn.clicked.connect(lambda chk: self._set_tv_paper_armed_ui(bool(chk)))
+        self._style_tv_paper_btn(False)
+        lay.addWidget(self._tv_paper_btn)
         lay.addSpacing(10)
 
         clock_col = QVBoxLayout()
@@ -3394,6 +3414,14 @@ class MainWindow(QMainWindow):
                 self._tray_voice_actions[key] = a
 
             menu.addSeparator()
+            self._tray_tv_paper_action = menu.addAction("TV Paper Controls (CDP 9223)")
+            self._tray_tv_paper_action.setCheckable(True)
+            self._tray_tv_paper_action.setChecked(self._tv_paper_armed)
+            self._tray_tv_paper_action.toggled.connect(
+                lambda chk: self._set_tv_paper_armed_ui(bool(chk))
+            )
+
+            menu.addSeparator()
             act_mute = menu.addAction("Toggle Mute")
             act_quit = menu.addAction(f"Quit {self._assistant_name}")
 
@@ -3480,7 +3508,52 @@ class MainWindow(QMainWindow):
             self._orb.raise_()
         return {"ok": True, "mode": m}
 
+    def _style_tv_paper_btn(self, armed: bool) -> None:
+        if not hasattr(self, "_tv_paper_btn"):
+            return
+        if armed:
+            self._tv_paper_btn.setText("TV PAPER: ON (9223)")
+            self._tv_paper_btn.setStyleSheet(
+                "QPushButton { background: #3a1200; color: #ffb547; "
+                "border: 1px solid #ff6b00; border-radius: 3px; padding: 0 10px; }"
+                "QPushButton:hover { background: #4d1900; border-color: #ffb547; }"
+            )
+        else:
+            self._tv_paper_btn.setText("TV PAPER: OFF")
+            self._tv_paper_btn.setStyleSheet(btn_css("dim", align="center"))
+
+    def _set_tv_paper_armed_ui(self, enabled: bool) -> bool:
+        want = bool(enabled)
+        if callable(self.on_tv_paper_toggle):
+            try:
+                want = bool(self.on_tv_paper_toggle(want))
+            except Exception as e:
+                self._log.append_log(f"ERR: TV Paper toggle failed — {e}")
+                want = False
+        changed = want != getattr(self, "_tv_paper_armed", False)
+        self._tv_paper_armed = want
+        if hasattr(self, "_tv_paper_btn"):
+            self._tv_paper_btn.blockSignals(True)
+            self._tv_paper_btn.setChecked(want)
+            self._tv_paper_btn.blockSignals(False)
+            self._style_tv_paper_btn(want)
+        if getattr(self, "_tray_tv_paper_action", None) is not None:
+            self._tray_tv_paper_action.blockSignals(True)
+            self._tray_tv_paper_action.setChecked(want)
+            self._tray_tv_paper_action.blockSignals(False)
+        if hasattr(self, "_orb") and self._orb is not None:
+            self._orb.set_tv_paper_armed(want)
+        if changed:
+            self._log.append_log(
+                "SYS: TV Paper Controls (CDP 9223) ARMED."
+                if want
+                else "SYS: TV Paper Controls (CDP 9223) DISARMED (OFF)."
+            )
+        return want
+
     def _do_dismiss(self) -> None:
+        if getattr(self, "_tv_paper_armed", False):
+            self._set_tv_paper_armed_ui(False)
         self._dismissed = True
         self._orb.hide()
         self.hide()
@@ -3489,6 +3562,8 @@ class MainWindow(QMainWindow):
         )
 
     def dismiss_orb(self, delay_secs: float = 0.0) -> dict:
+        if getattr(self, "_tv_paper_armed", False):
+            self._set_tv_paper_armed_ui(False)
         delay = max(0.0, min(15.0, float(delay_secs or 0.0)))
         self._dismiss_timer.stop()
         if delay <= 0.0:

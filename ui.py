@@ -177,6 +177,14 @@ class JarvisUI:
     def on_audio_device_change(self, cb):
         self._win.on_audio_device_change = cb
 
+    @property
+    def on_tv_paper_toggle(self):
+        return self._win.on_tv_paper_toggle
+
+    @on_tv_paper_toggle.setter
+    def on_tv_paper_toggle(self, cb):
+        self._win.on_tv_paper_toggle = cb
+
     def show_confirm(self, title: str, detail: str) -> None:
         """Thread-safe: raise the irreversible-action gate. Called from action
         handlers running in executor threads, so it goes through a signal."""
@@ -452,3 +460,6 @@ class JarvisUI:
 
     def set_capture_hidden(self, hidden: bool) -> None:
         self._win._annotations.set_capture_hidden(bool(hidden))
+
+    def set_tv_paper_armed(self, enabled: bool) -> None:
+        self._win._tv_paper_sig.emit(bool(enabled))
