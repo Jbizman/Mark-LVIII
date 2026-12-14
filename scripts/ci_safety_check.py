@@ -79,7 +79,6 @@ EXCLUDED_ACTION_FILES = (
 BLOCKED_MCP_TOOLS = frozenset({
     "window_control",
     "focus_window",
-    "open_url",
     "move_self_to_monitor",
     "dismiss_self",
     "tv_paper_trade",

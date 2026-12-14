@@ -35,7 +35,7 @@ import memory.memory_manager as mm  # noqa: E402
 
 CONFIG_PATH = ROOT / "config" / "beelink-hercules.json"
 
-EXPECTED_SAFE_16 = {
+EXPECTED_SAFE_18 = {
     "desk__list_monitors",
     "desk__capture_monitor",
     "desk__list_windows",
@@ -49,15 +49,16 @@ EXPECTED_SAFE_16 = {
     "desk__list_mastermind_specs",
     "desk__read_mastermind_spec",
     "desk__ask_hercules",
+    "desk__ask_model",
+    "desk__open_url",
     "desk__tv_paper_status",
     "desk__tv_paper_log_result",
     "desk__tv_trading_lab_save",
 }
 
-BLOCKED_7 = {
+BLOCKED_6 = {
     "desk__window_control",
     "desk__focus_window",
-    "desk__open_url",
     "desk__move_self_to_monitor",
     "desk__dismiss_self",
     "desk__tv_paper_trade",
@@ -148,17 +149,18 @@ def test_live_mcp_declarations_and_schema_parity():
         try:
             decls = await bridge.refresh_tools()
             names = {d["name"] for d in decls}
-            assert len(decls) == 16
-            assert names == EXPECTED_SAFE_16
-            assert not (names & BLOCKED_7)
+            assert len(decls) == 18
+            assert names == EXPECTED_SAFE_18
+            assert not (names & BLOCKED_6)
 
             # NON_BLOCKING + WHEN_IDLE on slow tools
             by_name = {d["name"]: d for d in decls}
-            for slow in ("desk__ask_council", "desk__ask_hercules", "desk__capture_monitor", "desk__web_lookup"):
+            for slow in ("desk__ask_council", "desk__ask_hercules", "desk__ask_model", "desk__capture_monitor", "desk__web_lookup"):
                 assert by_name[slow].get("behavior") == "NON_BLOCKING"
                 assert bridge.scheduling(slow) == "WHEN_IDLE"
             assert "behavior" not in by_name["desk__list_monitors"]
             assert bridge.scheduling("desk__list_monitors") is None
+            assert "behavior" not in by_name["desk__open_url"]
 
             # brain_save live schema check (anyOf collapsed)
             bs_params = by_name["desk__brain_save"]["parameters"]
@@ -176,7 +178,30 @@ def test_live_mcp_declarations_and_schema_parity():
                     sliding_window=types.SlidingWindow(),
                 ),
             )
-            assert len(live_cfg.tools[0].function_declarations) == 16
+            assert len(live_cfg.tools[0].function_declarations) == 18
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_live_ask_model_unknown_alias_and_open_url_declared():
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            decls = await bridge.refresh_tools()
+            by_name = {d["name"]: d for d in decls}
+            assert "desk__open_url" in by_name
+            assert "desk__ask_model" in by_name
+            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
+            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
+
+            res = await bridge.call_tool(
+                "desk__ask_model",
+                {"model": "nonexistent_alias", "prompt": "ping"},
+                call_id="fc-askmodel-bad",
+            )
+            assert "Unsupported model alias" in str(res.get("result", ""))
         finally:
             await bridge.close()
 
@@ -199,6 +224,29 @@ def test_blocked_tools_refused_by_policy():
     asyncio.run(_run())
 
 
+def test_live_ask_model_unknown_alias_and_open_url_declared():
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            decls = await bridge.refresh_tools()
+            by_name = {d["name"]: d for d in decls}
+            assert "desk__open_url" in by_name
+            assert "desk__ask_model" in by_name
+            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
+            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
+
+            res = await bridge.call_tool(
+                "desk__ask_model",
+                {"model": "nonexistent_alias", "prompt": "ping"},
+                call_id="fc-askmodel-bad",
+            )
+            assert "Unsupported model alias" in str(res.get("result", ""))
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
+
+
 def test_live_list_monitors_succeeds_async():
     async def _run():
         bridge = _make_bridge()
@@ -208,6 +256,29 @@ def test_live_list_monitors_succeeds_async():
             assert "error" not in res, f"Unexpected error: {res}"
             text = str(res.get("result", ""))
             assert "DISPLAY" in text or "Primary" in text or "Monitor" in text
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_live_ask_model_unknown_alias_and_open_url_declared():
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            decls = await bridge.refresh_tools()
+            by_name = {d["name"]: d for d in decls}
+            assert "desk__open_url" in by_name
+            assert "desk__ask_model" in by_name
+            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
+            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
+
+            res = await bridge.call_tool(
+                "desk__ask_model",
+                {"model": "nonexistent_alias", "prompt": "ping"},
+                call_id="fc-askmodel-bad",
+            )
+            assert "Unsupported model alias" in str(res.get("result", ""))
         finally:
             await bridge.close()
 
@@ -260,6 +331,29 @@ def test_tool_call_cancellation_drops_late_result():
         fake.session.send_tool_response.assert_not_awaited()
 
         await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_live_ask_model_unknown_alias_and_open_url_declared():
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            decls = await bridge.refresh_tools()
+            by_name = {d["name"]: d for d in decls}
+            assert "desk__open_url" in by_name
+            assert "desk__ask_model" in by_name
+            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
+            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
+
+            res = await bridge.call_tool(
+                "desk__ask_model",
+                {"model": "nonexistent_alias", "prompt": "ping"},
+                call_id="fc-askmodel-bad",
+            )
+            assert "Unsupported model alias" in str(res.get("result", ""))
+        finally:
+            await bridge.close()
 
     asyncio.run(_run())
 
@@ -468,6 +562,29 @@ def test_capture_monitor_image_preserved_and_forwarded_via_realtime_input():
         assert b64_str not in eng._history[-1]["content"]
 
         await bridge.close()
+
+    asyncio.run(_run())
+
+
+def test_live_ask_model_unknown_alias_and_open_url_declared():
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            decls = await bridge.refresh_tools()
+            by_name = {d["name"]: d for d in decls}
+            assert "desk__open_url" in by_name
+            assert "desk__ask_model" in by_name
+            assert by_name["desk__ask_model"].get("behavior") == "NON_BLOCKING"
+            assert bridge.scheduling("desk__ask_model") == "WHEN_IDLE"
+
+            res = await bridge.call_tool(
+                "desk__ask_model",
+                {"model": "nonexistent_alias", "prompt": "ping"},
+                call_id="fc-askmodel-bad",
+            )
+            assert "Unsupported model alias" in str(res.get("result", ""))
+        finally:
+            await bridge.close()
 
     asyncio.run(_run())
 

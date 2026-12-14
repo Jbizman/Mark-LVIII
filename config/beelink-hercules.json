@@ -32,12 +32,14 @@
     "slow_call_timeouts_s": {
       "ask_council": 90.0,
       "ask_hercules": 60.0,
+      "ask_model": 60.0,
       "capture_monitor": 20.0,
       "web_lookup": 25.0
     },
     "non_blocking_tools": [
       "ask_council",
       "ask_hercules",
+      "ask_model",
       "capture_monitor",
       "web_lookup"
     ],
@@ -55,6 +57,8 @@
       "list_mastermind_specs",
       "read_mastermind_spec",
       "ask_hercules",
+      "ask_model",
+      "open_url",
       "tv_paper_status",
       "tv_paper_log_result",
       "tv_trading_lab_save"

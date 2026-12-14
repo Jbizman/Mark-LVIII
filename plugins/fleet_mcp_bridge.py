@@ -67,6 +67,7 @@ def _default_slow_timeouts() -> dict[str, float]:
     return {
         "ask_council": 90.0,
         "ask_hercules": 60.0,
+        "ask_model": 60.0,
         "ask_catalyst_team": 60.0,
         "ask_nova_hermes": 60.0,
         "capture_monitor": 20.0,
@@ -78,6 +79,7 @@ def _default_non_blocking() -> frozenset[str]:
     return frozenset({
         "ask_council",
         "ask_hercules",
+        "ask_model",
         "ask_catalyst_team",
         "ask_nova_hermes",
         "capture_monitor",
