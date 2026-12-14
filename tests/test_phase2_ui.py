@@ -109,10 +109,14 @@ def test_per_node_hercules_branding_and_prompt(qapp, tmp_path, monkeypatch):
         assert "HERCULES" in sys_inst
         assert "FLEET VOICE DIRECTOR" in sys_inst
         assert "brief" in sys_inst.lower()
+        assert "open control panel" in sys_inst.lower()
+        assert "orb mode" in sys_inst.lower()
         assert "JARVIS" not in sys_inst.upper()
 
         # Verify all 5 ui__* declarations are present in LiveConnectConfig
-        decl_names = {d.name for d in live_cfg.tools[0].function_declarations}
+        by_name = {d.name: d for d in live_cfg.tools[0].function_declarations}
+        decl_names = set(by_name.keys())
+        assert "open control panel" in by_name["ui__set_view_mode"].description.lower()
         assert {
             "ui__set_view_mode",
             "ui__dismiss_orb",
@@ -514,4 +518,85 @@ def test_live_voice_selection_persistence_and_reconnect(qapp, tmp_path, monkeypa
         win._metric_tmr.stop()
         win._tasks_tmr.stop()
         win._apps_tmr.stop()
+
+
+def test_orb_system_move_and_double_click_preserved(qapp, monkeypatch):
+    from PyQt6.QtCore import QPoint, QPointF
+    from PyQt6.QtGui import QMouseEvent
+    from plugins.orb import FloatingOrbWidget
+
+    orb = FloatingOrbWidget(assistant_name="HERCULES")
+    try:
+        orb.show()
+        qapp.processEvents()
+
+        # 1) Double-click emits expand_requested cleanly
+        expanded = []
+        orb.expand_requested.connect(lambda: expanded.append(True))
+        local_pt = QPointF(40.0, 40.0)
+        global_pt = QPointF(orb.mapToGlobal(QPoint(40, 40)))
+        dbl = QMouseEvent(
+            QMouseEvent.Type.MouseButtonDblClick,
+            local_pt,
+            global_pt,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        orb.mouseDoubleClickEvent(dbl)
+        assert expanded == [True]
+
+        # 2) Drag past startDragDistance invokes windowHandle().startSystemMove()
+        sys_move_calls = []
+        fake_wh = SimpleNamespace(startSystemMove=lambda: sys_move_calls.append(True) or True)
+        monkeypatch.setattr(orb, "windowHandle", lambda: fake_wh)
+
+        p0 = QPointF(orb.x() + 40, orb.y() + 40)
+        press = QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress,
+            QPointF(40.0, 40.0),
+            p0,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        orb.mousePressEvent(press)
+        assert sys_move_calls == []  # not called before drag threshold (protects double-click)
+
+        # Tiny jitter below drag threshold does not trigger startSystemMove
+        jitter = QMouseEvent(
+            QMouseEvent.Type.MouseMove,
+            QPointF(41.0, 41.0),
+            QPointF(p0.x() + 1.0, p0.y() + 1.0),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        orb.mouseMoveEvent(jitter)
+        assert sys_move_calls == []
+
+        # Drag beyond drag threshold triggers startSystemMove
+        drag = QMouseEvent(
+            QMouseEvent.Type.MouseMove,
+            QPointF(70.0, 70.0),
+            QPointF(p0.x() + 30.0, p0.y() + 30.0),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        orb.mouseMoveEvent(drag)
+        assert sys_move_calls == [True]
+
+        rel = QMouseEvent(
+            QMouseEvent.Type.MouseButtonRelease,
+            QPointF(70.0, 70.0),
+            QPointF(p0.x() + 30.0, p0.y() + 30.0),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        orb.mouseReleaseEvent(rel)
+    finally:
+        orb.hide()
+        orb.close()
 

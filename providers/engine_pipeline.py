@@ -354,6 +354,8 @@ class PipelineEngine:
             payload = getattr(fr, "response", None)
             if isinstance(payload, dict) and "result" in payload:
                 payload = payload["result"]
+            if isinstance(payload, dict) and "_images" in payload:
+                payload = {k: v for k, v in payload.items() if k != "_images"}
             sig = getattr(self, "_pending_sigs", {}).pop(call_id, "")
             if sig:
                 self._done_calls[sig] = _stringify(payload)

@@ -372,3 +372,100 @@ def test_gui_check_config_and_allow_actions_disabled(tmp_path, monkeypatch):
     monkeypatch.setattr(cm, "get_gemini_key", lambda: "keyring-key-xyz-123456")
     assert win_mod.MainWindow._check_config(SimpleNamespace()) is True
 
+
+def test_capture_monitor_image_preserved_and_forwarded_via_realtime_input():
+    import base64
+    from google.genai import types
+    import main as main_mod
+    from providers.engine_pipeline import PipelineEngine
+
+    raw_bytes = b"\xff\xd8\xff\xe0FAKE_JPEG_FRAME_12345"
+    b64_str = base64.b64encode(raw_bytes).decode("ascii")
+
+    async def _run():
+        bridge = _make_bridge()
+        bridge._tool_readonly["capture_monitor"] = True
+
+        async def _img_rpc(method, params=None, *, timeout_s, allow_retry=False):
+            return {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [
+                        {"type": "text", "text": "Monitor 1 captured"},
+                        {"type": "image", "mimeType": "image/jpeg", "data": b64_str},
+                    ]
+                },
+            }
+
+        bridge._rpc = _img_rpc  # type: ignore[method-assign]
+
+        # 1) _extract_tool_result preserves _images and keeps text summary clean
+        res = await bridge.call_tool("desk__capture_monitor", {"monitor": 1}, call_id="fc-cap-1")
+        assert "_images" in res
+        assert res["_images"] == [{"mime_type": "image/jpeg", "data_b64": b64_str}]
+        assert b64_str not in str(res["result"])
+
+        # 2) _handle_live_tool_call pops _images, sends Blob via send_realtime_input,
+        #    and sends FunctionResponse with zero raw base64
+        sent_media = []
+        sent_tool_resps = []
+
+        async def _send_rt(*, media=None, **_kw):
+            sent_media.append(media)
+
+        async def _send_tr(*, function_responses=None):
+            sent_tool_resps.extend(function_responses or [])
+
+        fake_live = SimpleNamespace(
+            _asst_name="HERCULES",
+            _mcp_bridge=bridge,
+            _action_registry=SimpleNamespace(has=lambda _n: False, scheduling=lambda _n: None),
+            _plugin_registry=SimpleNamespace(has=lambda _n: False, scheduling=lambda _n: None),
+            _engine=None,
+            _pending_mcp_images={},
+            ui=SimpleNamespace(muted=False, set_state=lambda _s: None, write_log=lambda _m: None),
+            session=SimpleNamespace(
+                send_realtime_input=_send_rt,
+                send_tool_response=_send_tr,
+            ),
+            _flush_pending_vision=AsyncMock(),
+        )
+        fake_live._execute_tool = lambda fc_arg: main_mod.JarvisLive._execute_tool(fake_live, fc_arg)
+        fake_live._send_mcp_images_to_session = lambda imgs: main_mod.JarvisLive._send_mcp_images_to_session(fake_live, imgs)
+
+        fc = SimpleNamespace(id="fc-cap-2", name="desk__capture_monitor", args={"monitor": 1})
+        await main_mod.JarvisLive._handle_live_tool_call(fake_live, fc)
+
+        assert len(sent_media) == 1
+        assert isinstance(sent_media[0], types.Blob)
+        assert sent_media[0].data == raw_bytes
+        assert sent_media[0].mime_type == "image/jpeg"
+
+        assert len(sent_tool_resps) == 1
+        resp_payload = sent_tool_resps[0].response
+        resp_json = json.dumps(resp_payload)
+        assert "_images" not in resp_json
+        assert b64_str not in resp_json
+        assert fake_live._pending_mcp_images == {}
+
+        # 3) PipelineEngine.send_tool_response defensively strips _images too
+        eng = PipelineEngine(llm=None, stt=None, tts=None)
+        eng._start_generation = lambda: None  # type: ignore[method-assign]
+        eng._awaiting["fc-cap-3"] = "desk__capture_monitor"
+        await eng.send_tool_response(
+            function_responses=[
+                SimpleNamespace(
+                    id="fc-cap-3",
+                    name="desk__capture_monitor",
+                    response={"result": {"result": "ok", "_images": [{"data_b64": b64_str}]}},
+                )
+            ]
+        )
+        assert "_images" not in eng._history[-1]["content"]
+        assert b64_str not in eng._history[-1]["content"]
+
+        await bridge.close()
+
+    asyncio.run(_run())
+

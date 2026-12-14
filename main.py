@@ -533,7 +533,11 @@ UI_TOOL_DECLARATIONS = [
         "name": "ui__set_view_mode",
         "description": (
             "Switch the assistant's desktop display between the compact floating 'orb' "
-            "and the full 'panel' command interface."
+            "and the full 'panel' command interface. "
+            "Use mode='panel' when the user says 'open control panel', 'open command panel', "
+            "'show full panel', 'open dashboard', or 'switch to panel'. "
+            "Use mode='orb' when the user says 'orb mode', 'back to orb', 'minimize to orb', "
+            "or 'floating orb'."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -703,6 +707,7 @@ class JarvisLive:
         self._speaking_lock       = threading.Lock()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
         self._pending_vision       = None    # (img_bytes, mime_type, question, angle) to inject after tool response
+        self._pending_mcp_images: dict[str, list[dict[str, str]]] = {}
         self._vision_cam_active    = False   # True if camera was opened for vision → auto-close after response
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
@@ -1560,6 +1565,8 @@ class JarvisLive:
             f"Your name is {self._asst_name} ({self._asst_subtitle}). "
             f"Always refer to yourself as {self._asst_name}.\n"
             f"CONCISE RESPONSE STYLE: Give the brief, direct answer first (1-2 sentences for status or quick checks), and offer to expand if asked.\n"
+            f"VIEW MODE SWITCHING: When the user says 'open control panel', 'open command panel', 'show full panel', 'open dashboard', or 'switch to panel', immediately call ui__set_view_mode(mode='panel'). "
+            f"When they say 'orb mode', 'back to orb', 'minimize to orb', or 'floating orb', immediately call ui__set_view_mode(mode='orb').\n"
             f"AUTO-DISMISS: When the user ends the interaction with a dismiss phrase ({dismiss_list}), say a brief closing line and call ui__dismiss_orb(delay_secs=1.5) instead of shutting down.\n"
             f"{_addr}\n\n"
         )
@@ -1821,6 +1828,11 @@ class JarvisLive:
                 result = await self._mcp_bridge.call_tool(
                     name, args, call_id=_cid, on_interim=_on_interim
                 )
+                if isinstance(result, dict) and "_images" in result:
+                    _imgs = result.pop("_images", None)
+                    if _imgs:
+                        _img_key = str(_cid) if _cid is not None else name
+                        self.__dict__.setdefault("_pending_mcp_images", {})[_img_key] = _imgs
 
             elif name == "screen_process":
                 import time as _t_mod
@@ -2323,7 +2335,12 @@ class JarvisLive:
                             for fc in _fcs:
                                 print(f"[JARVIS] 📞 {fc.name}")
                                 fr = await self._execute_tool(fc)
-                                if not self._mcp_bridge.is_cancelled(getattr(fc, "id", None)):
+                                _cid = getattr(fc, "id", None)
+                                _img_key = str(_cid) if _cid is not None else fc.name
+                                _mcp_imgs = self.__dict__.setdefault("_pending_mcp_images", {}).pop(_img_key, None)
+                                if not self._mcp_bridge.is_cancelled(_cid):
+                                    if _mcp_imgs:
+                                        await self._send_mcp_images_to_session(_mcp_imgs)
                                     fn_responses.append(fr)
                             if fn_responses:
                                 await self.session.send_tool_response(
@@ -2335,18 +2352,61 @@ class JarvisLive:
             traceback.print_exc()
             raise
 
+    async def _send_mcp_images_to_session(self, images: list[dict[str, str]]) -> int:
+        """Decode MCP base64 image payloads and forward them to the active session."""
+        if not images or self.session is None:
+            return 0
+        import base64 as _b64
+
+        sent = 0
+        for img in images:
+            if not isinstance(img, dict):
+                continue
+            b64_str = img.get("data_b64") or ""
+            mime = str(img.get("mime_type") or "image/jpeg")
+            if not b64_str:
+                continue
+            try:
+                img_bytes = _b64.b64decode(b64_str)
+            except Exception:
+                continue
+            if not img_bytes:
+                continue
+            if getattr(self, "_engine", None) is None:
+                await self.session.send_realtime_input(
+                    media=types.Blob(data=img_bytes, mime_type=mime)
+                )
+            else:
+                await self.session.send_client_content(
+                    turns={
+                        "role": "user",
+                        "parts": [
+                            {"inline_data": {"mime_type": mime, "data": b64_str}},
+                            {"text": "[IMAGE SOURCE: SCREEN CAPTURE]"},
+                        ],
+                    },
+                    turn_complete=False,
+                )
+            sent += 1
+        return sent
+
     async def _handle_live_tool_call(self, fc) -> None:
         cid = getattr(fc, "id", None)
         print(f"[JARVIS] 📞 {fc.name}")
+        _img_key = str(cid) if cid is not None else fc.name
         try:
             fr = await self._execute_tool(fc)
         except asyncio.CancelledError:
+            self.__dict__.setdefault("_pending_mcp_images", {}).pop(_img_key, None)
             print(f"[JARVIS] 🗑️ Tool call cancelled: {fc.name} ({cid})")
             return
+        _mcp_imgs = self.__dict__.setdefault("_pending_mcp_images", {}).pop(_img_key, None)
         if self._mcp_bridge.is_cancelled(cid):
             print(f"[JARVIS] 🗑️ Dropped cancelled tool response: {fc.name} ({cid})")
             return
         if self.session is not None:
+            if _mcp_imgs:
+                await self._send_mcp_images_to_session(_mcp_imgs)
             await self.session.send_tool_response(function_responses=[fr])
             await self._flush_pending_vision()
 

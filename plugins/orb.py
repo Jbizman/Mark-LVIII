@@ -41,7 +41,7 @@ from PyQt6.QtGui import (
     QPixmap,
     QRadialGradient,
 )
-from PyQt6.QtWidgets import QMenu, QWidget
+from PyQt6.QtWidgets import QApplication, QMenu, QWidget
 
 from gui.style import px_font, with_alpha
 from gui.theme import C
@@ -160,6 +160,8 @@ class FloatingOrbWidget(QWidget):
         self._blink_next_t = self._last_t + 3.2
         self._blink_until = 0.0
         self._drag_offset: QPoint | None = None
+        self._press_pos: QPoint | None = None
+        self._system_move_active = False
         self._current_monitor = 1
         self._current_corner = "bottom_right"
 
@@ -821,7 +823,10 @@ class FloatingOrbWidget(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            gpos = event.globalPosition().toPoint()
+            self._press_pos = gpos
+            self._drag_offset = gpos - self.frameGeometry().topLeft()
+            self._system_move_active = False
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
@@ -829,7 +834,22 @@ class FloatingOrbWidget(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            target = event.globalPosition().toPoint() - self._drag_offset
+            gpos = event.globalPosition().toPoint()
+            if self._press_pos is not None:
+                dist = (gpos - self._press_pos).manhattanLength()
+                if dist < QApplication.startDragDistance():
+                    event.accept()
+                    return
+            if not self._system_move_active:
+                wh = self.windowHandle()
+                if wh is not None and wh.startSystemMove():
+                    self._system_move_active = True
+                    self._drag_offset = None
+                    self._press_pos = None
+                    self.setCursor(Qt.CursorShape.OpenHandCursor)
+                    event.accept()
+                    return
+            target = gpos - self._drag_offset
             self.move(target)
             event.accept()
             return
@@ -838,6 +858,8 @@ class FloatingOrbWidget(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = None
+            self._press_pos = None
+            self._system_move_active = False
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
             return

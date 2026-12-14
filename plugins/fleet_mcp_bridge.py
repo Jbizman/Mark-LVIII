@@ -556,22 +556,32 @@ class FleetMcpBridge:
         is_error = bool(res.get("isError", False))
         content = res.get("content") or []
         texts: list[str] = []
+        images: list[dict[str, str]] = []
         for item in content:
             if isinstance(item, dict):
                 if item.get("type") == "text" and "text" in item:
                     texts.append(str(item["text"]))
                 elif item.get("type") == "image":
-                    mime = item.get("mimeType", "image/png")
-                    texts.append(f"[image:{mime}, {len(str(item.get('data', '')))} b64 chars]")
+                    mime = str(item.get("mimeType") or "image/png")
+                    data_b64 = str(item.get("data") or "")
+                    if data_b64:
+                        images.append({"mime_type": mime, "data_b64": data_b64})
+                        texts.append(
+                            f"Captured monitor screenshot ({mime}, image attached to visual context)."
+                        )
+                    else:
+                        texts.append(f"[image:{mime}, 0 b64 chars]")
         structured = res.get("structuredContent")
         if texts:
             joined = "\n".join(texts)
-            if is_error:
-                return {"error": "tool_error", "message": joined}
-            return {"result": joined}
-        if structured is not None:
-            return {"error": "tool_error", "detail": structured} if is_error else {"result": structured}
-        return {"result": res}
+            out: dict[str, Any] = {"error": "tool_error", "message": joined} if is_error else {"result": joined}
+        elif structured is not None:
+            out = {"error": "tool_error", "detail": structured} if is_error else {"result": structured}
+        else:
+            out = {"result": res}
+        if images:
+            out["_images"] = images
+        return out
 
     async def call_tool(
         self,
@@ -663,6 +673,8 @@ class FleetMcpBridge:
                     loop,
                 )
                 res = fut.result(timeout=self._timeout_for(raw_name) + 5.0)
+                if isinstance(res, dict):
+                    res = {k: v for k, v in res.items() if k != "_images"}
                 return json.dumps(res, ensure_ascii=False)
 
         async def _oneshot() -> dict[str, Any]:
@@ -672,6 +684,8 @@ class FleetMcpBridge:
                 await self.close()
 
         res = asyncio.run(_oneshot())
+        if isinstance(res, dict):
+            res = {k: v for k, v in res.items() if k != "_images"}
         return json.dumps(res, ensure_ascii=False)
 
     async def close(self) -> None:
