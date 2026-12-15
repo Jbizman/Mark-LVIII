@@ -656,3 +656,104 @@ def test_tv_paper_toggle_boot_off_sync_and_dismiss_disarms(qapp, tmp_path, monke
         win._tasks_tmr.stop()
         win._apps_tmr.stop()
 
+
+def test_shutdown_audio_aborts_closes_streams_and_respects_tray_dismiss(qapp, tmp_path, monkeypatch):
+    import asyncio
+    import sounddevice as sd
+    import main as main_mod
+    import memory.config_manager as cm
+    from PyQt6.QtGui import QCloseEvent
+    from ui import JarvisUI
+
+    cfg_file = tmp_path / "api_keys.json"
+    cfg_file.write_text(json.dumps({"local_only": True}), encoding="utf-8")
+    monkeypatch.setattr(cm, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(cm, "get_gemini_key", lambda: "AIzaDummyTestKey_123456789012345")
+
+    sd_stop_calls = []
+    monkeypatch.setattr(sd, "stop", lambda: sd_stop_calls.append(True))
+
+    class _FakeStream:
+        def __init__(self, fail_abort: bool = False):
+            self.events: list[str] = []
+            self._fail_abort = fail_abort
+
+        def abort(self):
+            self.events.append("abort")
+            if self._fail_abort:
+                raise RuntimeError("backend busy")
+
+        def stop(self):
+            self.events.append("stop")
+
+        def close(self):
+            self.events.append("close")
+
+    playback = _FakeStream()
+    mic = _FakeStream(fail_abort=True)
+
+    # Lightweight instance via __new__ plus _AUDIO_SHUTDOWN_LOCK registration
+    fake_live = main_mod.JarvisLive.__new__(main_mod.JarvisLive)
+    fake_live._audio_closing = False
+    fake_live._interrupted = False
+    fake_live._speaking_lock = main_mod.threading.Lock()
+    fake_live._is_speaking = True
+    fake_live._visemes = None
+    fake_live._play_cursor = 1.25
+    fake_live._engine = None
+    fake_live.ui = SimpleNamespace(set_state=lambda *_a: None)
+    fake_live._wake_enabled = False
+    fake_live._awake = True
+    fake_live._playback_stream = playback
+    fake_live._mic_stream = mic
+    fake_live.audio_in_queue = asyncio.Queue()
+    fake_live.out_queue = asyncio.Queue()
+    fake_live.audio_in_queue.put_nowait(b"\x00\x01" * 100)
+    fake_live.out_queue.put_nowait({"data": b"\x02\x03", "mime_type": "audio/pcm"})
+    main_mod._ACTIVE_AUDIO_OWNERS[id(fake_live)] = fake_live
+
+    try:
+        fake_live.shutdown_audio(drain_ms=5.0)
+        assert playback.events == ["abort", "stop", "close"]
+        assert mic.events == ["abort", "stop", "close"]
+        assert fake_live.audio_in_queue.empty()
+        assert fake_live.out_queue.empty()
+        assert fake_live._playback_stream is None
+        assert fake_live._mic_stream is None
+        assert fake_live._audio_closing is True
+        assert len(sd_stop_calls) >= 1
+
+        # Idempotent second call must not raise or re-abort cleared streams
+        prev_len = len(sd_stop_calls)
+        main_mod.shutdown_audio(drain_ms=0.0)
+        assert playback.events == ["abort", "stop", "close"]
+        assert mic.events == ["abort", "stop", "close"]
+        assert len(sd_stop_calls) >= prev_len
+
+        # Verify MainWindow: hide-to-tray does NOT fire on_quit; closeEvent DOES fire on_quit
+        ui = JarvisUI("face.png")
+        win = ui._win
+        quit_calls = []
+        ui.on_quit = lambda: quit_calls.append("quit")
+        try:
+            ui.dismiss_orb(delay_secs=0.0)
+            qapp.processEvents()
+            assert quit_calls == []
+
+            monkeypatch.setattr(qapp, "quit", lambda: None)
+            ev = QCloseEvent()
+            win.closeEvent(ev)
+            assert win._quitting is True
+            assert quit_calls == ["quit"]
+        finally:
+            win._orb.hide()
+            win._annotations.shutdown()
+            win.hide()
+            win._clock_tmr.stop()
+            win._metric_tmr.stop()
+            win._tasks_tmr.stop()
+            win._apps_tmr.stop()
+    finally:
+        main_mod._ACTIVE_AUDIO_OWNERS.pop(id(fake_live), None)
+
+

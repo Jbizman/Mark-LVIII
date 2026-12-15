@@ -689,6 +689,94 @@ def _keep_context_of(exc: BaseException) -> bool:
     return True
 
 
+_AUDIO_SHUTDOWN_LOCK = threading.RLock()
+_ACTIVE_AUDIO_STREAMS: dict[int, object] = {}
+_ACTIVE_AUDIO_OWNERS: dict[int, object] = {}
+
+
+def _register_audio_stream(stream) -> None:
+    if stream is None:
+        return
+    with _AUDIO_SHUTDOWN_LOCK:
+        _ACTIVE_AUDIO_STREAMS[id(stream)] = stream
+
+
+def _unregister_audio_stream(stream) -> None:
+    if stream is None:
+        return
+    with _AUDIO_SHUTDOWN_LOCK:
+        _ACTIVE_AUDIO_STREAMS.pop(id(stream), None)
+
+
+def _abort_and_close_stream(stream) -> bool:
+    """Abort, stop, and close an active audio stream without raising."""
+    if stream is None:
+        return False
+    did_anything = False
+    for method_name in ("abort", "stop", "close"):
+        fn = getattr(stream, method_name, None)
+        if callable(fn):
+            try:
+                fn()
+                did_anything = True
+            except Exception:
+                pass
+    return did_anything
+
+
+def _drain_queue_nowait(q) -> int:
+    if q is None:
+        return 0
+    drained = 0
+    while True:
+        try:
+            q.get_nowait()
+            drained += 1
+        except Exception:
+            break
+    return drained
+
+
+def abort_audio_streams(drain_ms: float = 50.0) -> None:
+    """Idempotently clear queued PCM audio and abort/stop/close active audio streams."""
+    with _AUDIO_SHUTDOWN_LOCK:
+        owners = list(_ACTIVE_AUDIO_OWNERS.values())
+        streams = list(_ACTIVE_AUDIO_STREAMS.values())
+        _ACTIVE_AUDIO_STREAMS.clear()
+
+    stopped_any = False
+    for owner in owners:
+        try:
+            if owner.abort_audio_streams():
+                stopped_any = True
+        except Exception:
+            pass
+
+    for st in streams:
+        if _abort_and_close_stream(st):
+            stopped_any = True
+
+    if "sounddevice" in sys.modules:
+        try:
+            sd_mod = sys.modules["sounddevice"]
+            stop_fn = getattr(sd_mod, "stop", None)
+            if callable(stop_fn):
+                stop_fn()
+        except Exception:
+            pass
+
+    if stopped_any and drain_ms > 0:
+        try:
+            time.sleep(drain_ms / 1000.0)
+        except Exception:
+            pass
+
+
+def shutdown_audio(drain_ms: float = 50.0) -> None:
+    """Clean, idempotent audio teardown before Qt quit or _os._exit."""
+    abort_audio_streams(drain_ms=drain_ms)
+
+
 class JarvisLive:
     def __init__(self, ui: JarvisUI):
         # Platform limits are announced once per run, not once per
@@ -714,6 +802,11 @@ class JarvisLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._playback_stream      = None
+        self._mic_stream           = None
+        self._audio_closing        = False
+        with _AUDIO_SHUTDOWN_LOCK:
+            _ACTIVE_AUDIO_OWNERS[id(self)] = self
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -1092,9 +1185,62 @@ class JarvisLive:
         except Exception as e:
             print(f"[Tasks] shutdown: {e}")
 
+    def abort_audio_streams(self) -> bool:
+        """Clear queued PCM audio and abort/stop/close active mic & playback streams."""
+        with _AUDIO_SHUTDOWN_LOCK:
+            self._audio_closing = True
+            self._interrupted = True
+            playback = getattr(self, "_playback_stream", None)
+            mic = getattr(self, "_mic_stream", None)
+            self._playback_stream = None
+            self._mic_stream = None
+
+        had_activity = False
+        if _drain_queue_nowait(getattr(self, "audio_in_queue", None)) > 0:
+            had_activity = True
+        if _drain_queue_nowait(getattr(self, "out_queue", None)) > 0:
+            had_activity = True
+
+        try:
+            self.set_speaking(False)
+        except Exception:
+            pass
+        try:
+            vis = getattr(self, "_visemes", None)
+            if vis is not None:
+                vis.reset()
+            self._play_cursor = 0.0
+        except Exception:
+            pass
+        eng = getattr(self, "_engine", None)
+        if eng is not None:
+            try:
+                eng.interrupt()
+            except Exception:
+                pass
+
+        _unregister_audio_stream(playback)
+        _unregister_audio_stream(mic)
+        if _abort_and_close_stream(playback):
+            had_activity = True
+        if _abort_and_close_stream(mic):
+            had_activity = True
+        return had_activity
+
+    def shutdown_audio(self, drain_ms: float = 50.0) -> None:
+        """Idempotently stop all audio streams and global sounddevice playback."""
+        had_activity = self.abort_audio_streams()
+        abort_audio_streams(drain_ms=0.0)
+        if had_activity and drain_ms > 0:
+            try:
+                time.sleep(drain_ms / 1000.0)
+            except Exception:
+                pass
+
     def finish(self, timeout: float = 15.0) -> None:
         """Called on the Qt thread after the window has closed. The window is
         already gone, so this wait is not something anybody sits through."""
+        self.shutdown_audio()
         loop = getattr(self, "_loop", None)
         if loop is not None and loop.is_running():
             try:
@@ -1943,6 +2089,7 @@ class JarvisLive:
                         except Exception:
                             await asyncio.sleep(1.5)
                     await asyncio.gather(_goodbye(), self._wrap_up())
+                    self.shutdown_audio()
                     self._stop_engines()
                     _exit_process(0)
                 self._keep_task(asyncio.create_task(_do_shutdown()))
@@ -2042,6 +2189,8 @@ class JarvisLive:
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
+            if getattr(self, "_audio_closing", False):
+                return
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so JARVIS can't respond to speech not addressed to it and
@@ -2149,11 +2298,26 @@ class JarvisLive:
                 )
                 _mic_stream = _open_mic(None)
 
-            with _mic_stream:
-                print("[JARVIS] 🎤 Mic stream open")
-                while True:
-                    await asyncio.sleep(0.1)
+            if getattr(self, "_audio_closing", False):
+                _abort_and_close_stream(_mic_stream)
+                return
+            with _AUDIO_SHUTDOWN_LOCK:
+                self._mic_stream = _mic_stream
+            _register_audio_stream(_mic_stream)
+            try:
+                with _mic_stream:
+                    print("[JARVIS] 🎤 Mic stream open")
+                    while not getattr(self, "_audio_closing", False):
+                        await asyncio.sleep(0.1)
+            finally:
+                with _AUDIO_SHUTDOWN_LOCK:
+                    if getattr(self, "_mic_stream", None) is _mic_stream:
+                        self._mic_stream = None
+                _unregister_audio_stream(_mic_stream)
+                _abort_and_close_stream(_mic_stream)
         except Exception as e:
+            if getattr(self, "_audio_closing", False):
+                return
             print(f"[JARVIS] ❌ Mic: {e}")
             raise
 
@@ -2462,6 +2626,13 @@ class JarvisLive:
             self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
             stream = _open_spk(None)
 
+        if getattr(self, "_audio_closing", False):
+            _abort_and_close_stream(stream)
+            return
+        with _AUDIO_SHUTDOWN_LOCK:
+            self._playback_stream = stream
+        _register_audio_stream(stream)
+
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
         # large audio buffer gets a correspondingly longer guard — and one with a
@@ -2476,7 +2647,7 @@ class JarvisLive:
             pass
 
         try:
-            while True:
+            while not getattr(self, "_audio_closing", False):
                 try:
                     chunk = await asyncio.wait_for(
                         self.audio_in_queue.get(),
@@ -2554,17 +2725,28 @@ class JarvisLive:
                 except Exception:
                     pass
 
+                if getattr(self, "_audio_closing", False):
+                    break
                 try:
                     await asyncio.to_thread(stream.write, bytes(batch))
                 except (RuntimeError, asyncio.CancelledError):
                     break   # executor shutting down — exit cleanly
+                except Exception:
+                    if getattr(self, "_audio_closing", False):
+                        break
+                    raise
         except Exception as e:
+            if getattr(self, "_audio_closing", False):
+                return
             print(f"[JARVIS] ❌ Play: {e}")
             raise
         finally:
             self.set_speaking(False)
-            stream.stop()
-            stream.close()
+            with _AUDIO_SHUTDOWN_LOCK:
+                if getattr(self, "_playback_stream", None) is stream:
+                    self._playback_stream = None
+            _unregister_audio_stream(stream)
+            _abort_and_close_stream(stream)
 
     # ── Morning briefing ────────────────────────────────────────────────────────
 
@@ -3387,6 +3569,10 @@ def _exit_process(code: int = 0) -> None:
     import atexit
     import os as _os
     try:
+        shutdown_audio()
+    except Exception:
+        pass
+    try:
         atexit._run_exitfuncs()
     except Exception:
         pass
@@ -3400,11 +3586,13 @@ def _exit_process(code: int = 0) -> None:
 
 def main():
     ui = JarvisUI("face.png")
+    ui.on_quit = shutdown_audio
     holder: dict = {}
 
     def runner():
         ui.wait_for_api_key()
         jarvis = JarvisLive(ui)
+        ui.on_quit = jarvis.shutdown_audio
         holder["jarvis"] = jarvis
         try:
             asyncio.run(jarvis.run())
@@ -3414,6 +3602,7 @@ def main():
     threading.Thread(target=runner, daemon=True).start()
     ui.root.mainloop()
 
+    shutdown_audio()
     # The window is closed: write the session summary, stop the engines, go.
     jarvis = holder.get("jarvis")
     if jarvis is not None:

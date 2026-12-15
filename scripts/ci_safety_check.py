@@ -217,16 +217,21 @@ def _check_runtime_imports() -> list[str]:
             errors.append(f"Forbidden/legacy tool declared in main: '{name}'")
 
     # Check node config + Bridge allowlist
-    cfg_path = ROOT / "config" / "beelink-hercules.json"
+    from memory.config_manager import get_node_config_path
+
+    cfg_path = get_node_config_path()
+    if not cfg_path.is_absolute():
+        cfg_path = ROOT / cfg_path
+    cfg_label = cfg_path.relative_to(ROOT) if cfg_path.is_relative_to(ROOT) else cfg_path
     if not cfg_path.is_file():
-        errors.append("Missing config/beelink-hercules.json")
+        errors.append(f"Missing node config: {cfg_label}")
         return errors
 
     raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     if raw_cfg.get("allowActions") is not False:
-        errors.append("config/beelink-hercules.json must set allowActions=false")
+        errors.append(f"{cfg_label} must set allowActions=false")
     if raw_cfg.get("tv_paper_controls_enabled") or raw_cfg.get("tv_paper_armed"):
-        errors.append("config/beelink-hercules.json must never persist TV Paper Controls armed at boot")
+        errors.append(f"{cfg_label} must never persist TV Paper Controls armed at boot")
 
     cfg = bridge_mod.BridgeConfig.from_node_config(cfg_path)
     overlap_blocked = (cfg.allowlist | cfg.tv_paper_gated_tools) & BLOCKED_MCP_TOOLS

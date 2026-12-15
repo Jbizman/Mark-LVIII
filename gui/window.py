@@ -176,6 +176,7 @@ class MainWindow(QMainWindow):
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self.on_tv_paper_toggle = None  # callable: (enabled: bool) -> bool
+        self.on_quit           = None  # callable: () -> None — abort audio & clean up before exit
         self._tv_paper_armed   = False  # MUST ALWAYS boot False (never persisted True)
         self._muted            = False
         self._current_file: str | None = None
@@ -3593,6 +3594,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._quitting = True
         self._dismiss_timer.stop()
+        if self._quitting and callable(getattr(self, "on_quit", None)):
+            try:
+                self.on_quit()
+            except Exception:
+                pass
         try:
             if hasattr(self, "_annotations") and self._annotations is not None:
                 self._annotations.shutdown()

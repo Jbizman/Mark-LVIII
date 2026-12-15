@@ -121,6 +121,7 @@ class JarvisUI:
         self._app.setQuitOnLastWindowClosed(False)
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
+        self._app.aboutToQuit.connect(self._on_about_to_quit)
         self.root = _RootShim(self._app)
         self._win.show_initial_view()
 
@@ -176,6 +177,22 @@ class JarvisUI:
     @on_audio_device_change.setter
     def on_audio_device_change(self, cb):
         self._win.on_audio_device_change = cb
+
+    def _on_about_to_quit(self) -> None:
+        cb = getattr(self._win, "on_quit", None)
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass
+
+    @property
+    def on_quit(self):
+        return self._win.on_quit
+
+    @on_quit.setter
+    def on_quit(self, cb):
+        self._win.on_quit = cb
 
     @property
     def on_tv_paper_toggle(self):
