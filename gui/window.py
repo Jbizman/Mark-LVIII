@@ -2842,15 +2842,16 @@ class MainWindow(QMainWindow):
             else "Hold a key to talk instead of streaming the mic continuously.")
 
     def _refresh_hud_btn(self):
-        from memory.config_manager import get_hud_style
+        from memory.config_manager import get_assistant_name, get_hud_style
         style = get_hud_style()
+        asst = get_assistant_name()
         # None of them is "off", so all read as active — this is a choice
         # between looks, not a switch with a disabled side. Each tap moves on.
         self._hud_btn.setText({"face": "🧑  HUD: ANIMATED FACE", "core": "◉  HUD: REACTOR CORE"}
                               .get(style, "◎  HUD: DECK CORE"))
         self._hud_btn.setStyleSheet(btn_css("choice"))
         self._hud_btn.setToolTip({
-            "face": "An animated head that speaks your words and shows what JARVIS is "
+            "face": f"An animated head that speaks your words and shows what {asst} is "
                     "doing. Tap to switch to the reactor core.",
             "core": "A 3-D reactor core that turns with the state and moves with your "
                     "voice. Tap to switch to the deck core.",

@@ -1777,9 +1777,10 @@ class RemoteKeyOverlay(QWidget):
         except Exception:
             _blocked = []
         if _blocked:
+            from memory.config_manager import get_assistant_name
             warn = _lbl(
                 "⚠  Windows is blocking incoming connections to this copy of "
-                "Python, so your phone cannot reach this page. Restart JARVIS "
+                f"Python, so your phone cannot reach this page. Restart {get_assistant_name()} "
                 "and accept the Windows prompt, or remove the rules named "
                 + ", ".join(sorted({n for n, _ in _blocked}))
                 + " under Windows Defender Firewall → Inbound Rules.",

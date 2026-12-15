@@ -64,8 +64,12 @@ def get_ordered_screens() -> list[QScreen]:
         return []
     pri = QGuiApplication.primaryScreen()
     if pri is None or pri not in screens:
-        return screens
-    return [pri] + [s for s in screens if s is not pri]
+        return sorted(screens, key=lambda s: (s.geometry().x(), s.geometry().y()))
+    others = sorted(
+        (s for s in screens if s is not pri),
+        key=lambda s: (s.geometry().x(), s.geometry().y()),
+    )
+    return [pri] + others
 
 
 def clamp_norm(val: Any, default: float = 0.0) -> float:

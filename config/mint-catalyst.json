@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "node": "mint-catalyst",
+  "platform": "linux",
+  "allowActions": false,
+  "identity": {
+    "display_name": "CATALYST",
+    "subtitle": "FLEET VOICE DIRECTOR",
+    "default_view_mode": "orb",
+    "avatar_style": "orb",
+    "orb_size": "medium",
+    "voice_name": "Charon",
+    "wake_words": [
+      "hey catalyst",
+      "catalyst"
+    ],
+    "dismiss_phrases": [
+      "that's all for now",
+      "we're done",
+      "we are done",
+      "thank you that is all",
+      "dismiss",
+      "go to sleep"
+    ]
+  },
+  "mcp": {
+    "endpoint": "http://127.0.0.1:8797/mcp",
+    "bearer_token_key": "fleet_mcp_token",
+    "tool_prefix": "desk__",
+    "connect_timeout_s": 5.0,
+    "default_call_timeout_s": 15.0,
+    "slow_call_timeouts_s": {
+      "ask_council": 90.0,
+      "ask_catalyst_team": 60.0,
+      "capture_monitor": 20.0,
+      "web_lookup": 25.0
+    },
+    "non_blocking_tools": [
+      "ask_council",
+      "ask_catalyst_team",
+      "capture_monitor",
+      "web_lookup"
+    ],
+    "allowlist": [
+      "list_monitors",
+      "capture_monitor",
+      "list_windows",
+      "brain_search",
+      "brain_save",
+      "web_lookup",
+      "ask_council",
+      "write_desktop_note",
+      "scratchpad_remember",
+      "scratchpad_recall",
+      "list_mastermind_specs",
+      "read_mastermind_spec",
+      "ask_catalyst_team",
+      "open_url"
+    ],
+    "tv_paper_gated_tools": []
+  }
+}

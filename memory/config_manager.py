@@ -117,9 +117,23 @@ def _write_keyring_gemini_key(key: str) -> bool:
 
 
 def get_node_config_path() -> Path:
-    """Return active node config path (MARK_LVIII_NODE_CONFIG or beelink-hercules.json)."""
+    """Return active node config path (MARK_LVIII_NODE_CONFIG or platform auto-detect)."""
     env_cfg = os.environ.get("MARK_LVIII_NODE_CONFIG", "").strip()
-    return Path(env_cfg) if env_cfg else (CONFIG_DIR / "beelink-hercules.json")
+    if env_cfg:
+        return Path(env_cfg)
+    if sys.platform == "win32":
+        return CONFIG_DIR / "beelink-hercules.json"
+    import getpass
+    import socket
+
+    host = socket.gethostname().strip().lower()
+    try:
+        user = getpass.getuser().strip().lower()
+    except Exception:
+        user = (os.environ.get("USER") or os.environ.get("USERNAME") or "").strip().lower()
+    if "nova" in host or "angela" in host or "nova" in user or "angela" in user:
+        return CONFIG_DIR / "angela-nova.json"
+    return CONFIG_DIR / "mint-catalyst.json"
 
 
 def load_node_config() -> dict:

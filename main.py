@@ -75,9 +75,10 @@ def _fetch_news_sync(*_args, **_kwargs) -> str:
     return ""
 from memory.config_manager     import (
     get_assistant_name, get_assistant_subtitle, get_brief_enabled,
-    get_media_resolution, get_node_identity, get_proactive_audio_enabled,
-    get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
-    get_wake_word_enabled, save_wake_word_enabled, get_input_device, get_output_device,
+    get_media_resolution, get_node_config_path, get_node_identity,
+    get_proactive_audio_enabled, get_push_to_talk_enabled, get_thinking_enabled,
+    get_turn_tuning, get_voice, get_wake_word_enabled, save_wake_word_enabled,
+    get_input_device, get_output_device,
 )
 from core                     import gemini as _gemini
 from core.plugin_loader        import discover_plugins
@@ -807,8 +808,7 @@ class JarvisLive:
             notify=lambda msg: self.ui.write_log(f"SYS: {msg}"),
         )
 
-        _node_cfg_env = os.environ.get("MARK_LVIII_NODE_CONFIG", "").strip()
-        _node_cfg_path = Path(_node_cfg_env) if _node_cfg_env else (_base_dir / "config" / "beelink-hercules.json")
+        _node_cfg_path = get_node_config_path()
         if _node_cfg_path.is_file():
             _bridge_cfg = BridgeConfig.from_node_config(_node_cfg_path)
         else:
@@ -1831,9 +1831,20 @@ class JarvisLive:
                 _cid = getattr(fc, "id", None)
                 def _on_interim(raw_name: str) -> None:
                     self.ui.write_log(f"SYS: Working on {raw_name}...")
-                result = await self._mcp_bridge.call_tool(
-                    name, args, call_id=_cid, on_interim=_on_interim
+                _x11_cap = (
+                    _platform.system() != "Windows"
+                    and name == f"{self._mcp_bridge.config.tool_prefix}capture_monitor"
                 )
+                if _x11_cap:
+                    self.ui.set_capture_hidden(True)
+                    await asyncio.sleep(0.08)
+                try:
+                    result = await self._mcp_bridge.call_tool(
+                        name, args, call_id=_cid, on_interim=_on_interim
+                    )
+                finally:
+                    if _x11_cap:
+                        self.ui.set_capture_hidden(False)
                 if isinstance(result, dict) and "_images" in result:
                     _imgs = result.pop("_images", None)
                     if _imgs:
@@ -1862,6 +1873,7 @@ class JarvisLive:
                     else:
                         if _platform.system() != "Windows":
                             self.ui.set_capture_hidden(True)
+                            await asyncio.sleep(0.08)
                         try:
                             img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
                         finally:
