@@ -2,7 +2,7 @@
 Phase 1 verification suite for Mark-LVIII Hybrid (Beelink Hercules Pilot).
 
 Tests:
-  - Live MCP discovery from http://127.0.0.1:8797/mcp: 16 SAFE desk__* tools, 0 blocked.
+  - Live MCP discovery from http://127.0.0.1:8797/mcp: 21 SAFE desk__* tools (+2 gated = 23), 0 blocked.
   - Policy enforcement: desk__window_control and desk__tv_paper_trade return blocked_by_policy.
   - Async execution: desk__list_monitors succeeds and returns monitor info.
   - Schema sanitizer: handles anyOf (e.g. brain_save) and strips unsupported keywords.
@@ -35,7 +35,7 @@ import memory.memory_manager as mm  # noqa: E402
 
 CONFIG_PATH = ROOT / "config" / "beelink-hercules.json"
 
-EXPECTED_SAFE_18 = {
+EXPECTED_SAFE_21 = {
     "desk__list_monitors",
     "desk__capture_monitor",
     "desk__list_windows",
@@ -54,6 +54,9 @@ EXPECTED_SAFE_18 = {
     "desk__tv_paper_status",
     "desk__tv_paper_log_result",
     "desk__tv_trading_lab_save",
+    "desk__drive_list",
+    "desk__drive_read",
+    "desk__drive_save",
 }
 
 TV_PAPER_GATED_2 = {
@@ -61,7 +64,7 @@ TV_PAPER_GATED_2 = {
     "desk__tv_paper_draw",
 }
 
-EXPECTED_DECLARED_20 = EXPECTED_SAFE_18 | TV_PAPER_GATED_2
+EXPECTED_DECLARED_23 = EXPECTED_SAFE_21 | TV_PAPER_GATED_2
 
 BLOCKED_5 = {
     "desk__window_control",
@@ -155,8 +158,8 @@ def test_live_mcp_declarations_and_schema_parity():
         try:
             decls = await bridge.refresh_tools()
             names = {d["name"] for d in decls}
-            assert len(decls) == 20
-            assert names == EXPECTED_DECLARED_20
+            assert len(decls) == 23
+            assert names == EXPECTED_DECLARED_23
             assert not (names & BLOCKED_5)
 
             # NON_BLOCKING + WHEN_IDLE on slow tools
@@ -184,7 +187,7 @@ def test_live_mcp_declarations_and_schema_parity():
                     sliding_window=types.SlidingWindow(),
                 ),
             )
-            assert len(live_cfg.tools[0].function_declarations) == 20
+            assert len(live_cfg.tools[0].function_declarations) == 23
         finally:
             await bridge.close()
 
@@ -563,4 +566,69 @@ def test_tv_paper_controls_boot_off_toggle_and_refusal():
         await bridge.close()
 
     asyncio.run(_run())
+
+
+def test_drive_workspace_declared_and_in_identity_prompt(tmp_path, monkeypatch):
+    import memory.config_manager as cm
+    import main as main_mod
+
+    async def _run():
+        bridge = _make_bridge()
+        try:
+            decls = await bridge.refresh_tools()
+            by_name = {d["name"]: d for d in decls}
+            for tname in ("desk__drive_list", "desk__drive_read", "desk__drive_save"):
+                assert tname in by_name
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
+
+    cfg_file = tmp_path / "api_keys.json"
+    cfg_file.write_text(json.dumps({"local_only": True}), encoding="utf-8")
+    monkeypatch.setattr(main_mod, "API_CONFIG_PATH", cfg_file)
+    monkeypatch.setattr(cm, "CONFIG_FILE", cfg_file)
+
+    beelink_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    fake_live = SimpleNamespace(
+        _node_identity=beelink_cfg["identity"],
+        _asst_name=beelink_cfg["identity"]["display_name"],
+        _asst_subtitle=beelink_cfg["identity"]["subtitle"],
+        _action_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+        _plugin_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+        _mcp_bridge=SimpleNamespace(get_tool_declarations=lambda: []),
+        _engine_caps=None,
+        _resume_handle=None,
+        _enhanced_live=False,
+        _tuned_live=False,
+    )
+    live_cfg = main_mod.JarvisLive._build_config(fake_live)
+    sys_inst = str(live_cfg.system_instruction)
+    assert "[IDENTITY]" in sys_inst
+    assert "Hercules-Workspace" in sys_inst
+    assert "desk__drive_list" in sys_inst
+    assert "desk__drive_read" in sys_inst
+    assert "desk__drive_save" in sys_inst
+
+    nova_cfg_path = ROOT / "config" / "angela-nova.json"
+    monkeypatch.setenv("MARK_LVIII_NODE_CONFIG", str(nova_cfg_path))
+    nova_cfg = json.loads(nova_cfg_path.read_text(encoding="utf-8"))
+    fake_nova = SimpleNamespace(
+        _node_identity=nova_cfg["identity"],
+        _asst_name=nova_cfg["identity"]["display_name"],
+        _asst_subtitle=nova_cfg["identity"]["subtitle"],
+        _action_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+        _plugin_registry=SimpleNamespace(get_tool_declarations=lambda: []),
+        _mcp_bridge=SimpleNamespace(get_tool_declarations=lambda: []),
+        _engine_caps=None,
+        _resume_handle=None,
+        _enhanced_live=False,
+        _tuned_live=False,
+    )
+    nova_live_cfg = main_mod.JarvisLive._build_config(fake_nova)
+    nova_sys_inst = str(nova_live_cfg.system_instruction)
+    assert "Angela-Nova-Workspace" in nova_sys_inst
+    assert "daily-faith-journey/Angelas-Thoughts-and-Ideas.md" in nova_sys_inst
+    assert "desk__brain_save" in nova_sys_inst
+
 

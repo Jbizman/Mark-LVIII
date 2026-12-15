@@ -21,7 +21,11 @@
       "thank you that is all",
       "dismiss",
       "go to sleep"
-    ]
+    ],
+    "drive_workspace": {
+      "name": "Catalyst-Workspace",
+      "folder_id": "1jOT3Mk6ojmIgGO6WcNiyDsUcWrL_8rtO"
+    }
   },
   "mcp": {
     "endpoint": "http://127.0.0.1:8797/mcp",
@@ -55,7 +59,10 @@
       "list_mastermind_specs",
       "read_mastermind_spec",
       "ask_catalyst_team",
-      "open_url"
+      "open_url",
+      "drive_list",
+      "drive_read",
+      "drive_save"
     ],
     "tv_paper_gated_tools": []
   }

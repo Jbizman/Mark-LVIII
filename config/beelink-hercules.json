@@ -21,7 +21,11 @@
       "thank you that is all",
       "dismiss",
       "go to sleep"
-    ]
+    ],
+    "drive_workspace": {
+      "name": "Hercules-Workspace",
+      "folder_id": "1ptJgeQGHU4Fahtnt9MuqnRNDkdONrqx7"
+    }
   },
   "mcp": {
     "endpoint": "http://127.0.0.1:8797/mcp",
@@ -61,7 +65,10 @@
       "open_url",
       "tv_paper_status",
       "tv_paper_log_result",
-      "tv_trading_lab_save"
+      "tv_trading_lab_save",
+      "drive_list",
+      "drive_read",
+      "drive_save"
     ],
     "tv_paper_gated_tools": [
       "tv_paper_trade",

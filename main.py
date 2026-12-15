@@ -1712,6 +1712,20 @@ class JarvisLive:
                       'the form from a different language than the one you are '
                       'speaking in this sentence.')
         dismiss_list = ", ".join(self._node_identity.get("dismiss_phrases") or [])
+        drive_ws = self._node_identity.get("drive_workspace")
+        drive_line = ""
+        if isinstance(drive_ws, dict) and drive_ws.get("name"):
+            ws_name = str(drive_ws["name"]).strip()
+            drive_line = (
+                f"5 TB GOOGLE DRIVE WORKSPACE: Your dedicated folder is '{ws_name}' "
+                f"via desk__drive_list, desk__drive_read, and desk__drive_save."
+            )
+            ideas_note = str(drive_ws.get("ideas_note") or "").strip()
+            if ideas_note:
+                drive_line += (
+                    f" Also save Angela's Thoughts and Ideas ({ideas_note}) via desk__brain_save."
+                )
+            drive_line += "\n"
         identity_ctx = (
             f"[IDENTITY]\n"
             f"Your name is {self._asst_name} ({self._asst_subtitle}). "
@@ -1720,6 +1734,7 @@ class JarvisLive:
             f"VIEW MODE SWITCHING: When the user says 'open control panel', 'open command panel', 'show full panel', 'open dashboard', or 'switch to panel', immediately call ui__set_view_mode(mode='panel'). "
             f"When they say 'orb mode', 'back to orb', 'minimize to orb', or 'floating orb', immediately call ui__set_view_mode(mode='orb').\n"
             f"AUTO-DISMISS: When the user ends the interaction with a dismiss phrase ({dismiss_list}), say a brief closing line and call ui__dismiss_orb(delay_secs=1.5) instead of shutting down.\n"
+            f"{drive_line}"
             f"{_addr}\n\n"
         )
 

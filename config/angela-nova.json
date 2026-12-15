@@ -21,7 +21,12 @@
       "thank you that is all",
       "dismiss",
       "go to sleep"
-    ]
+    ],
+    "drive_workspace": {
+      "name": "Angela-Nova-Workspace",
+      "folder_id": "1cvhvO4G8WeMN63SN9Ant1QSw7gPFdAvn",
+      "ideas_note": "daily-faith-journey/Angelas-Thoughts-and-Ideas.md"
+    }
   },
   "mcp": {
     "endpoint": "http://127.0.0.1:8797/mcp",
@@ -59,7 +64,10 @@
       "tv_paper_log_result",
       "tv_trading_lab_save",
       "save_to_usb_drive",
-      "open_url"
+      "open_url",
+      "drive_list",
+      "drive_read",
+      "drive_save"
     ],
     "tv_paper_gated_tools": [
       "tv_paper_trade"

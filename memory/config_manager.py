@@ -203,7 +203,7 @@ def get_node_identity() -> dict:
     if not dismiss_phrases:
         dismiss_phrases = list(_DEFAULT_DISMISS_PHRASES)
 
-    return {
+    out = {
         "display_name": display_name,
         "subtitle": subtitle,
         "default_view_mode": view_mode,
@@ -213,6 +213,17 @@ def get_node_identity() -> dict:
         "wake_words": wake_words,
         "dismiss_phrases": dismiss_phrases,
     }
+    drive_ws = ident.get("drive_workspace")
+    if isinstance(drive_ws, dict) and str(drive_ws.get("name") or "").strip():
+        ws_entry = {
+            "name": str(drive_ws.get("name")).strip(),
+            "folder_id": str(drive_ws.get("folder_id") or "").strip(),
+        }
+        ideas_note = str(drive_ws.get("ideas_note") or "").strip()
+        if ideas_note:
+            ws_entry["ideas_note"] = ideas_note
+        out["drive_workspace"] = ws_entry
+    return out
 
 
 @_locked
